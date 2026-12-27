@@ -399,7 +399,9 @@ do
     FIRE("CHAT_MSG_LOOT", "영희|1이;가; 아이템을 획득했습니다: " .. shard .. ".", "", "", "", "영희")
     ok("뽀각 대기가 없으면 재료 획득을 올리지 않음", #live.items == nBefore + 1 and mat.count == 3)
     IN_INSTANCE = nil
-    ns.UI.sel = c.id draw("auction") ns.UI.sel = mat.id draw("auction")
+    ns.UI.sel = c.id draw("auction")
+    ok("뽀각 완료 표시: 누가 부숴 무엇이 나왔는지", ns.UI.auc.bidder.text:find("뽀각 → [눈부신 큰 결정]", 1, true) ~= nil)
+    ns.UI.sel = mat.id draw("auction")
     c = mat
     draw("dice")
     ok("주사위 탭: 유찰 2건 + 재료 1건이 대상 목록에", #ns.UI.dicePool.list.data >= 3)

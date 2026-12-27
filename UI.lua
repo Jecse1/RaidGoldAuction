@@ -261,6 +261,11 @@ local function clock(t) return date("%H:%M", t or 0) end
 
 local function gold(n) return ("%d골"):format(n or 0) end
 
+local function plain(text)
+    text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|cnIQ%d:", ""):gsub("|H.-|h", ""):gsub("|h", ""):gsub("|r", "")
+    return text
+end
+
 -- ---------------------------------------------------------------- 선택 상태
 local function session() return ns.View() end
 
@@ -591,6 +596,7 @@ local function refreshAuction()
     end
     for _, w in ipairs(widgets) do w:Show() end
     p.price:GetParent():Show()
+    p.bidder:SetWidth(230)
     p.hint:Hide()
 
     local a = (ns.auctionItem == it) and ns.auction or nil
@@ -662,6 +668,7 @@ local function refreshAuction()
             end
             p.bidder:SetText(info .. (it.delivered and " · 전달함" or ""))
         else
+            p.bidder:SetWidth(312)
             p.priceLabel:SetText(it.status == "dice" and "주사위 분배" or "시작가")
             p.price:SetText(it.status == "dice" and "-" or tostring(it.start or ns.cfg.start))
             p.coin:SetShown(it.status ~= "dice")
@@ -673,9 +680,9 @@ local function refreshAuction()
             p.bidder:SetText(it.status == "dice" and (it.winner and ((it.rollN and ("당첨 " .. cname(it.winner) .. " (주사위 " .. it.rollN .. ")") or cname(it.winner))
                     .. (it.delivered and " · 전달함" or (it.mat and (" · 재료 보유 " .. cname(it.looter)) or " · 전달 대기")))
                 or (it.mat and ("재료 보유 " .. cname(it.looter) .. " · 주사위 탭에서 굴리기") or "경매 제외 · 주사위 탭에서 굴리기")) or
-                (it.status == "de" and (it.deDone and (("뽀각 완료 · %s · 나온 재료는 주사위 탭에"):format(cname(it.deBy)))
-                    or (it.deGiven and ("담당 " .. cname(it.deGiven) .. "에게 넘김 · 부수면 재료가 주사위 탭에 올라갑니다")
-                        or "뽀각 대기 · 부수면 나온 재료가 주사위 탭에 올라갑니다"))) or
+                (it.status == "de" and (it.deDone and (("%s 뽀각 → %s"):format(cname(it.deBy), plain(it.deOut or "?")))
+                    or (it.deGiven and ("담당 " .. cname(it.deGiven) .. "에게 넘김 · 재료 대기")
+                        or "뽀각 대기 · 재료가 나오면 주사위 탭으로"))) or
                 (it.status == "unsold" and "유찰 - 재경매 가능" or ""))
         end
         for i = #(it.bids or {}), 1, -1 do
@@ -1261,10 +1268,6 @@ local LOG_KINDS = {
     anomaly = { anomaly = true, resolve = true, refund = true },
 }
 
-local function plain(text)
-    text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|cnIQ%d:", ""):gsub("|H.-|h", ""):gsub("|h", ""):gsub("|r", "")
-    return text
-end
 
 local function logText(s, filter, sel)
     local rows = {}
