@@ -26,6 +26,19 @@ local function snapshot()
     -- 7번 칸은 "거래하지 않음" 칸이라 제외한다.
     cur.gaveItems = links(GetTradePlayerItemLink, 6)
     cur.gotItems = links(GetTradeTargetItemLink, 6)
+    -- 받은 아이템의 개수 (뽀각 재료를 건네받을 때 쓴다)
+    cur.gotCounts = {}
+    for i = 1, 6 do
+        local ok, link = pcall(GetTradeTargetItemLink, i)
+        if ok and link and not ns.isSecret(link) then
+            local n = 1
+            if GetTradeTargetItemInfo then
+                local ok2, _, _, qty = pcall(GetTradeTargetItemInfo, i)
+                if ok2 and tonumber(qty) and tonumber(qty) > 0 then n = tonumber(qty) end
+            end
+            cur.gotCounts[#cur.gotCounts + 1] = n
+        end
+    end
     local session = ns.Live()
     if session then
         local excess = Ledger.ExcessIfAccepted(session, cur.who, cur.gotMoney)
@@ -105,7 +118,7 @@ ns.On("TRADE_ACCEPT_UPDATE", function(playerAccepted, targetAccepted)
     snapshot()
     if not cur then return end
     if playerAccepted == 1 or targetAccepted == 1 then
-        cur.final = { gaveMoney = cur.gaveMoney, gotMoney = cur.gotMoney, gaveItems = cur.gaveItems, gotItems = cur.gotItems }
+        cur.final = { gaveMoney = cur.gaveMoney, gotMoney = cur.gotMoney, gaveItems = cur.gaveItems, gotItems = cur.gotItems, gotCounts = cur.gotCounts }
     else
         cur.final = nil
     end
@@ -133,6 +146,7 @@ local function onMessage(_, msg)
         tx.t = time()
         if tx.final then
             tx.gaveMoney, tx.gotMoney, tx.gaveItems, tx.gotItems = tx.final.gaveMoney, tx.final.gotMoney, tx.final.gaveItems, tx.final.gotItems
+            tx.gotCounts = tx.final.gotCounts or tx.gotCounts
             tx.final = nil
         end
         local session = activeSession()
@@ -141,6 +155,7 @@ local function onMessage(_, msg)
         end
         local before = Ledger.OpenAnomalies(session)
         Ledger.ApplyTrade(session, tx)
+        ns.OnMaterialTrade(session, tx)
         session.last = time()
         if Ledger.OpenAnomalies(session) > before then
             local a = session.anomalies[#session.anomalies]

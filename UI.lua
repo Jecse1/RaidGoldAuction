@@ -356,7 +356,7 @@ local function buildLoot(page)
             end
         elseif it.status == "de" then
             r.tag:SetText(it.deDone and "뽀각 완료" or "뽀각 대기")
-            if it.deDone then r.sub:SetText(("%s%s"):format(deResult(it, 12), it.deGuess and " (추정)" or "")) end
+            if it.deDone then r.sub:SetText(it.deOut and deResult(it, 12) or ("%s 뽀각 · 재료만 기록"):format(cname(it.deBy))) end
         end
         local live = it.status == "bidding"
         color(r.tag, live and C.ink or st[2])
@@ -693,7 +693,7 @@ local function refreshAuction()
             p.bidder:SetText(it.status == "dice" and (it.winner and ((it.rollN and ("당첨 " .. cname(it.winner) .. " (주사위 " .. it.rollN .. ")") or cname(it.winner))
                     .. (it.delivered and " · 전달함" or (it.mat and (" · 재료 보유 " .. cname(it.looter)) or " · 전달 대기")))
                 or (it.mat and ("재료 보유 " .. cname(it.looter) .. " · 주사위 탭에서 굴리기") or "경매 제외 · 주사위 탭에서 굴리기")) or
-                (it.status == "de" and (it.deDone and (("%s 뽀각 → %s%s"):format(cname(it.deBy), deResult(it, 16), it.deGuess and " (순서 추정)" or ""))
+                (it.status == "de" and (it.deDone and (it.deOut and ("%s 뽀각 → %s"):format(cname(it.deBy), deResult(it, 16)) or ("%s 뽀각 · 재료만 기록 (뽀각 탭)"):format(cname(it.deBy)))
                     or (it.deGiven and ("담당 " .. cname(it.deGiven) .. "에게 넘김 · 재료 대기")
                         or "뽀각 대기 · 재료가 나오면 주사위 탭으로"))) or
                 (it.status == "unsold" and "유찰 - 재경매 가능" or ""))
@@ -1270,6 +1270,103 @@ local function updateRollClock()
         math.ceil(r:Remaining(GetTime()))))
 end
 
+-- ---------------------------------------------------------------- 뽀각
+local function buildDE(page)
+    local p = panel(page, "뽀각한 아이템", 12, 540, 500)
+    UI.deList = p
+    p.list = list(p, 516, 384, 32, function(r)
+        itemRow(r, 170)
+        r.who = fs(r, 11, C.dim)
+        r.who:SetPoint("LEFT", 218, 0)
+        r.who:SetWidth(96)
+        r.who:SetWordWrap(false)
+        r.out = fs(r, 12, C.text)
+        r.out:SetPoint("LEFT", 318, 0)
+        r.out:SetWidth(150)
+        r.out:SetWordWrap(false)
+        r.fin = button(r, "완료", 40, 20)
+        r.fin:SetPoint("RIGHT", -6, 0)
+        r.fin:SetScript("OnClick", function() if r.data then ns.MarkDEDone(r.data) end end)
+    end, function(r, it)
+        fillItemRow(r, it)
+        r.who:SetText(it.deDone and cname(it.deBy) or (it.deGiven and (cname(it.deGiven) .. "에게 넘김") or "뽀각 대기"))
+        if it.deDone then
+            r.out:SetText(it.deOut and deResult(it, 14) or "재료만 기록")
+            color(r.out, it.deOut and C.text or C.dim)
+        else
+            r.out:SetText("")
+        end
+        r.fin:SetShown(not it.deDone)
+    end)
+    p.list:SetPoint("TOPLEFT", 12, -44)
+    p.empty = fs(p, 12, C.dim, "CENTER")
+    p.empty:SetPoint("TOPLEFT", 40, -150)
+    p.empty:SetWidth(460)
+    p.empty:SetWordWrap(true)
+    p.empty:SetText("뽀각한 아이템이 없습니다.\n\n경매 탭에서 유찰 아이템을 고르고 [뽀각]을 누르면 여기에 올라옵니다.")
+    p.hint = fs(p, 11, C.dim)
+    p.hint:SetPoint("BOTTOMLEFT", 14, 14)
+    p.hint:SetWidth(512)
+    p.hint:SetWordWrap(true)
+    p.hint:SetText("공대장이 직접 부수면 아이템마다 무엇이 나왔는지까지 자동으로 기록됩니다.\n마법부여가 없어 공대원이 부숴서 건네주는 경우에는 재료(종류와 개수)만 기록됩니다.")
+
+    local q = panel(page, "총 산출물", 560, 388, 500)
+    UI.deTotal = q
+    q.list = list(q, 364, 384, 32, function(r)
+        itemRow(r, 150)
+        r.n = fs(r, 13, C.gold, "RIGHT")
+        r.n:SetPoint("RIGHT", -118, 0)
+        r.state = fs(r, 11, C.dim, "RIGHT")
+        r.state:SetPoint("RIGHT", -8, 0)
+        r.state:SetWidth(104)
+        r.state:SetWordWrap(false)
+    end, function(r, t)
+        r.icon:SetTexture(icon(t.itemID))
+        r.name:SetText(t.name)
+        color(r.name, QUALITY[t.q] or C.text)
+        r.iconEdge:Color(QUALITY[t.q] or C.line, 0.9)
+        r.n:SetText("x" .. t.count)
+        local parts = {}
+        if t.open > 0 then parts[#parts + 1] = "미분배 " .. t.open end
+        if t.won > 0 then parts[#parts + 1] = "당첨 " .. t.won end
+        if t.given > 0 then parts[#parts + 1] = "전달 " .. t.given end
+        r.state:SetText(table.concat(parts, " · "))
+    end)
+    q.list:SetPoint("TOPLEFT", 12, -44)
+    q.empty = fs(q, 12, C.dim, "CENTER")
+    q.empty:SetPoint("TOPLEFT", 30, -150)
+    q.empty:SetWidth(330)
+    q.empty:SetWordWrap(true)
+    q.empty:SetText("기록된 재료가 없습니다.\n\n부숴서 나온 재료는 주사위 탭에서 나눕니다.")
+    q.say = button(q, "산출물 고지", 364, 28)
+    q.say:SetPoint("BOTTOMLEFT", 12, 12)
+    q.say:SetScript("OnClick", function() ns.AnnounceDE() end)
+end
+
+local function refreshDE()
+    local s = session()
+    local items, wait = {}, 0
+    if s then
+        for i = #s.items, 1, -1 do
+            local it = s.items[i]
+            if it.status == "de" then
+                items[#items + 1] = it
+                if not it.deDone then wait = wait + 1 end
+            end
+        end
+    end
+    local totals = ns.DETotals(s)
+    local sum = 0
+    for _, t in ipairs(totals) do sum = sum + t.count end
+    UI.deList.list:SetData(items)
+    UI.deList.empty:SetShown(#items == 0)
+    UI.deList.note:SetText(("%d건 · 대기 %d"):format(#items, wait))
+    UI.deTotal.list:SetData(totals)
+    UI.deTotal.empty:SetShown(#totals == 0)
+    UI.deTotal.note:SetText(("%d종 · %d개"):format(#totals, sum))
+    UI.deTotal.say:SetOn(isLive(s) and #totals > 0)
+end
+
 -- ---------------------------------------------------------------- 로그
 local LOG_FILTERS = {
     { "all", "전체" }, { "item", "선택 아이템" }, { "loot", "전리품" }, { "trade", "거래 · 분배" }, { "anomaly", "이상거래" },
@@ -1323,7 +1420,7 @@ local function summaryText(s)
                 ((it.paid or 0) > 0 and ("미수 " .. Ledger.FormatMoney(it.price * 10000 - it.paid)) or "수금 대기")
             deals[#deals + 1] = ("- %s: %s %d골 (%s)"):format(it.name, it.winner or "?", it.price, st)
         elseif it.status == "de" then
-            des[#des + 1] = ("- %s: %s"):format(it.name, it.deDone and (("%s 뽀각 -> %s%s"):format(it.deBy or "?", plain(it.deOut or "?"), it.deGuess and " (순서 추정)" or "")) or "뽀각 대기")
+            des[#des + 1] = ("- %s: %s"):format(it.name, it.deDone and (it.deOut and ("%s 뽀각 -> %s"):format(it.deBy or "?", plain(it.deOut)) or ("%s 뽀각 (재료만 기록)"):format(it.deBy or "?")) or "뽀각 대기")
         elseif it.status == "dice" then
             dice[#dice + 1] = ("- %s%s%s%s"):format(it.name .. ((it.count or 1) > 1 and (" x" .. it.count) or ""), it.mat and " (뽀각 재료)" or "", it.winner and (": " .. it.winner) or ": 미정",
                 it.rollN and (" (주사위 " .. it.rollN .. ", " .. (ns.Roll.MODE_NAME[it.rollMode] or "") .. ")") or "")
@@ -1346,6 +1443,12 @@ local function summaryText(s)
         out[#out + 1] = ""
         out[#out + 1] = "뽀각"
         for _, line in ipairs(des) do out[#out + 1] = line end
+    end
+    local totals = ns.DETotals(s)
+    if #totals > 0 then
+        out[#out + 1] = ""
+        out[#out + 1] = "뽀각 산출물 합계"
+        for _, t in ipairs(totals) do out[#out + 1] = ("- %s x%d"):format(t.name, t.count) end
     end
     if pay then
         out[#out + 1] = ""
@@ -1621,7 +1724,7 @@ local function build()
     close:SetScript("OnClick", function() f:Hide() end)
 
     f.tabs, f.pages = {}, {}
-    local names = { { "settings", "설정" }, { "log", "로그" }, { "dice", "주사위" }, { "auction", "경매" } }
+    local names = { { "settings", "설정" }, { "log", "로그" }, { "de", "뽀각" }, { "dice", "주사위" }, { "auction", "경매" } }
     for i, t in ipairs(names) do
         local b = button(f, t[2], 56, 22, "quiet")
         b:SetPoint("TOPRIGHT", -64 - (i - 1) * 60, -12)
@@ -1639,6 +1742,7 @@ local function build()
     buildAuction(f.pages.auction)
     buildSettle(f.pages.auction)
     buildDice(f.pages.dice)
+    buildDE(f.pages.de)
     buildLog(f.pages.log)
     buildSettings(f.pages.settings)
 
@@ -1686,6 +1790,8 @@ function UI.Draw()
         refreshSettle()
     elseif page == "dice" then
         refreshDice()
+    elseif page == "de" then
+        refreshDE()
     elseif page == "log" then
         refreshLog()
     else

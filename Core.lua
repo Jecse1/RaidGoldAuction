@@ -571,13 +571,14 @@ function ns.OnMaterialLoot(session, link, looter, count)
     for _, it in ipairs(pending) do
         if it.deGiven == looter then mine[#mine + 1] = it end
     end
-    if not src and #mine > 0 then src, sure = mine[1], #mine == 1 end
+    -- 다른 공대원이 부순 것은 아이템별 결과를 남기지 않는다(재료만 기록).
+    if not src and #mine > 0 then src = mine[1] end
     if not src then
         local free = {}
         for _, it in ipairs(pending) do
             if not it.deGiven then free[#free + 1] = it end
         end
-        if #free > 0 then src, sure = free[1], #free == 1 end
+        if #free > 0 then src, sure = free[1], (#free == 1 and looter == ns.Me()) end
     end
     if not src then return false end       -- 대기 중인 것은 모두 다른 담당자에게 넘긴 아이템
     if sure then
@@ -585,12 +586,13 @@ function ns.OnMaterialLoot(session, link, looter, count)
             if it ~= src and it.itemID == src.itemID and it.deBag then it.deBag = ns.BagCount(it.itemID) or it.deBag end
         end
     end
-    src.deGuess = (not sure) or nil
+    -- 어느 아이템에서 나왔는지 확실할 때만 아이템별 결과를 남긴다. 아니면 재료만 기록한다.
     count = count or 1
     local id = tonumber(link:match("item:(%d+)"))
     local label = link .. (count > 1 and ("x" .. count) or "")
-    src.deDone, src.deBy, src.deOut, src.tDE = true, looter, label, time()
-    ns.Log(session, "dice", src.id, ("뽀각 완료 (%s): %s%s"):format(looter, label, sure and "" or " - 어느 아이템에서 나왔는지는 순서로 추정"))
+    src.deDone, src.deBy, src.deOut, src.tDE = true, looter, sure and label or nil, time()
+    ns.Log(session, "dice", src.id, sure and ("뽀각 완료 (%s): %s"):format(looter, label)
+        or ("뽀각 완료 (%s) - 어느 아이템에서 무엇이 나왔는지는 알 수 없어 재료만 기록"):format(looter))
     local mat
     for _, it in ipairs(session.items) do
         if it.mat and it.status == "dice" and it.itemID == id and it.looter == looter and not it.winner and not it.delivered and not ns.InRoll(it) then
@@ -607,6 +609,100 @@ function ns.OnMaterialLoot(session, link, looter, count)
         ns.Log(session, "dice", mat.id, ("뽀각 재료를 주사위 대상에 등록 (보유 %s)"):format(looter))
     end
     ns.Refresh()
+    return true
+end
+
+-- 공대원이 부순 재료를 거래로 건네받았을 때: 재료를 기록한다. (아이템별 결과는 알 수 없다)
+function ns.OnMaterialTrade(session, tx)
+    local who, me = tx.who, ns.Me()
+    if not session or not who or not tx.gotItems then return end
+    local changed = false
+    for i, link in ipairs(tx.gotItems) do
+        if ns.IsEnchantMat(link) then
+            local count = (tx.gotCounts and tx.gotCounts[i]) or 1
+            local id = tonumber(link:match("item:(%d+)"))
+            local row
+            for _, it in ipairs(session.items) do
+                if it.mat and it.status == "dice" and it.itemID == id and it.looter == who and not it.delivered then row = it break end
+            end
+            if row then
+                -- 획득 문구로 이미 올라와 있던 재료: 보유자만 진행자로 바꾼다.
+                row.looter = me
+                ns.Log(session, "dice", row.id, ("뽀각 재료를 %s에게서 건네받음 (%d개)"):format(who, count))
+                changed = true
+            else
+                local context = false
+                for _, it in ipairs(session.items) do
+                    if it.status == "de" and (not it.deDone or it.deBy == who or it.deGiven == who) then context = true break end
+                end
+                if context then
+                    local mine
+                    for _, it in ipairs(session.items) do
+                        if it.mat and it.status == "dice" and it.itemID == id and it.looter == me and not it.winner and not it.delivered and not ns.InRoll(it) then mine = it break end
+                    end
+                    if mine then
+                        mine.count = (mine.count or 1) + count
+                        ns.Log(session, "dice", mine.id, ("뽀각 재료를 %s에게서 건네받음: %d개 추가 (합계 %d개)"):format(who, count, mine.count))
+                    else
+                        mine = ns.AddItem(session, link, me, count, "뽀각", true)
+                        mine.status, mine.mat, mine.auc = "dice", true, false
+                        ns.Log(session, "dice", mine.id, ("뽀각 재료를 %s에게서 건네받아 주사위 대상에 등록"):format(who))
+                    end
+                    changed = true
+                end
+            end
+        end
+    end
+    if changed then
+        -- 그 사람에게 넘겼던 뽀각 대기 아이템은 완료로 본다. 아이템별 결과는 알 수 없다.
+        for _, it in ipairs(session.items) do
+            if it.status == "de" and not it.deDone and it.deGiven == who then
+                it.deDone, it.deBy, it.tDE = true, who, time()
+                ns.Log(session, "dice", it.id, ("뽀각 완료 (%s) - 재료만 기록"):format(who))
+            end
+        end
+        ns.Refresh()
+    end
+end
+
+-- 뽀각 대기 아이템을 진행자가 직접 완료로 표시한다. (자동으로 잡히지 않았을 때)
+function ns.MarkDEDone(item)
+    local session = ns.View()
+    if not session or item.status ~= "de" or item.deDone then return false end
+    item.deDone, item.deBy, item.tDE = true, item.deGiven or "?", time()
+    ns.Log(session, "dice", item.id, "뽀각 완료로 표시 (진행자 지정) - 재료만 기록")
+    ns.Refresh()
+    return true
+end
+
+-- 뽀각으로 나온 재료의 합계 (종류별)
+function ns.DETotals(session)
+    local list, by = {}, {}
+    if not session then return list end
+    for _, it in ipairs(session.items) do
+        if it.mat and it.status ~= "removed" then
+            local key = it.itemID or it.name
+            local t = by[key]
+            if not t then
+                t = { link = it.link, itemID = it.itemID, name = it.name, q = it.q, count = 0, given = 0, won = 0, open = 0 }
+                by[key] = t
+                list[#list + 1] = t
+            end
+            local n = it.count or 1
+            t.count = t.count + n
+            if it.delivered then t.given = t.given + n elseif it.winner then t.won = t.won + n else t.open = t.open + n end
+        end
+    end
+    return list
+end
+
+function ns.AnnounceDE()
+    local session = ns.Live()
+    local totals = ns.DETotals(session)
+    if #totals == 0 then ns.Print("기록된 뽀각 재료가 없습니다.") return false end
+    local links = {}
+    for i, t in ipairs(totals) do links[i] = (t.link or t.name) .. "x" .. t.count end
+    ns.SayLines(ns.Roll.LinkLines(links, "[뽀각 산출물] "), "raid")
     return true
 end
 

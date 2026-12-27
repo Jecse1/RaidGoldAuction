@@ -394,9 +394,9 @@ do
     FIRE("CHAT_MSG_LOOT", "영희|1이;가; 아이템을 획득했습니다: " .. shard .. ".", "", "", "", "영희")
     local mat = live.items[#live.items]
     ok("다른 공대원이 뽀각: 재료가 주사위 대상으로 등록 (경매 목록에는 안 올림)", #live.items == nBefore + 1 and mat.mat == true and mat.auc == false and mat.status == "dice" and mat.looter == "영희" and c.deDone == true and c.deBy == "영희" and d.deDone == nil)
-    ok("대기 2건 중 어느 것인지 모르면 순서 추정으로 표시", c.deGuess == true)
+    ok("다른 사람이 부수면 아이템별 결과는 남기지 않음 (재료만 기록)", c.deOut == nil)
     FIRE("CHAT_MSG_LOOT", "영희|1이;가; 아이템을 획득했습니다: " .. shard .. "x2.", "", "", "", "영희")
-    ok("같은 재료는 한 줄로 합침 (1 + 2 = 3개), 두 번째 뽀각도 완료 (남은 1건이라 확정)", #live.items == nBefore + 1 and mat.count == 3 and d.deDone == true and d.deGuess == nil)
+    ok("같은 재료는 한 줄로 합침 (1 + 2 = 3개), 두 번째 뽀각도 완료 (남은 1건이라 확정)", #live.items == nBefore + 1 and mat.count == 3 and d.deDone == true and d.deOut == nil)
     FIRE("CHAT_MSG_LOOT", "영희|1이;가; 아이템을 획득했습니다: " .. shard .. ".", "", "", "", "영희")
     ok("뽀각 대기가 없으면 재료 획득을 올리지 않음", #live.items == nBefore + 1 and mat.count == 3)
     -- 내가 직접 부술 때: 가방에서 사라진 아이템으로 원래 아이템을 정확히 짝짓는다 (등록 순서와 반대로 부숨)
@@ -408,16 +408,42 @@ do
     ns.SetDE(e1, true) ns.SetDE(e2, true) ns.SetDE(e3, true)
     local dust = "|cffffffff|Hitem:16204::::::::60:::::|h[환영 가루]|h|r"
     BAG[9007] = 0 FIRE("CHAT_MSG_LOOT", "아이템을 획득했습니다: " .. dust .. "x3.", "", "", "", "공대장")
-    ok("내가 뽀각: 마지막에 등록한 C를 부수면 C가 완료 (추정 아님)", e3.deDone == true and e3.deGuess == nil and e1.deDone == nil and e2.deDone == nil and e3.deOut:find("환영 가루]|h|rx3", 1, true) ~= nil)
+    ok("내가 뽀각: 마지막에 등록한 C를 부수면 C가 완료, 결과까지 기록", e3.deDone == true and e1.deDone == nil and e2.deDone == nil and e3.deOut:find("환영 가루]|h|rx3", 1, true) ~= nil)
     BAG[9005] = 0 FIRE("CHAT_MSG_LOOT", "아이템을 획득했습니다: " .. shard .. ".", "", "", "", "공대장")
-    ok("내가 뽀각: 다음에 A를 부수면 A가 완료, B는 대기", e1.deDone == true and e1.deGuess == nil and e2.deDone == nil)
-    ns.SetDE(e2, false)
+    ok("내가 뽀각: 다음에 A를 부수면 A가 완료, B는 대기", e1.deDone == true and e1.deOut ~= nil and e2.deDone == nil)
+    ns.UI.sel = e3.id draw("auction")
+    ok("내 뽀각 표시: 아이콘 + 이름 + 개수", ns.UI.auc.bidder.text:find("|T134400:16:16", 1, true) and ns.UI.auc.bidder.text:find("환영 가루|r x3", 1, true) ~= nil)
+    -- 뽀각 탭: 아이템 목록과 산출물 합계
+    draw("de")
+    local tot = {}
+    for _, t in ipairs(ns.DETotals(live)) do tot[t.name] = t.count end
+    ok("뽀각 탭: 뽀각한 아이템 5건(대기 1), 산출물 합계 결정 4개 / 가루 3개", #ns.UI.deList.list.data == 5 and tot["눈부신 큰 결정"] == 4 and tot["환영 가루"] == 3 and #ns.UI.deTotal.list.data == 2)
+    sent = {}
+    ns.UI.deTotal.say.scripts.OnClick() advance(1)
+    ok("산출물 고지", #sent >= 1 and sent[1]:find("[뽀각 산출물] ", 1, true) and sent[1]:find("눈부신 큰 결정]|h|rx4", 1, true) ~= nil)
+    -- 공대원이 부숴서 거래로 건네준 재료: 재료만 기록, 넘겼던 아이템은 완료 처리
+    e2.deGiven = "민수"
+    ns.OnMaterialTrade(live, { who = "민수", gotItems = { dust, L(9300, "그냥 장비") }, gotCounts = { 4, 1 } })
+    tot = {}
+    for _, t in ipairs(ns.DETotals(live)) do tot[t.name] = t.count end
+    ok("거래로 건네받은 재료 기록 (가루 3 + 4 = 7), 장비는 무시", tot["환영 가루"] == 7 and tot["그냥 장비"] == nil)
+    ok("넘겼던 아이템은 완료, 아이템별 결과 없음", e2.deDone == true and e2.deBy == "민수" and e2.deOut == nil)
+    -- 획득 문구로 먼저 올라온 재료를 건네받으면 보유자만 바뀌고 개수는 그대로
+    ns.OnMaterialTrade(live, { who = "영희", gotItems = { shard }, gotCounts = { 3 } })
+    tot = {}
+    for _, t in ipairs(ns.DETotals(live)) do tot[t.name] = t.count end
+    ok("이미 기록된 재료를 건네받으면 중복 없이 보유자만 변경", tot["눈부신 큰 결정"] == 4 and mat.looter == "공대장")
+    mat.looter = "영희"
+    local e4 = ns.AddItem(live, L(9008, "뽀각D"), "공대장", 1) ns.SetDE(e4, true)
+    draw("de") ns.UI.deList.list.rows[1].fin.scripts.OnClick() draw("de")
+    ok("뽀각 탭의 [완료] 버튼: 직접 완료 표시", e4.deDone == true and e4.deOut == nil)
+    e4.status = "removed"
     C_Item = nil
     for _, it in ipairs(live.items) do if it.mat and it.looter == "공대장" then it.status = "removed" end end
     e1.status, e2.status, e3.status = "removed", "removed", "removed"
     IN_INSTANCE = nil
     ns.UI.sel = c.id draw("auction")
-    ok("뽀각 완료 표시: 누가 부숴 무엇이 나왔는지", ns.UI.auc.bidder.text:find("|T134400:16:16", 1, true) and ns.UI.auc.bidder.text:find("|cff0070dd눈부신 큰 결정|r x1", 1, true) ~= nil)
+    ok("다른 사람 뽀각 표시: 재료만 기록", ns.UI.auc.bidder.text:find("재료만 기록", 1, true) ~= nil)
     ns.UI.sel = mat.id draw("auction")
     c = mat
     draw("dice")
