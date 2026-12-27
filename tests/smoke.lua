@@ -380,16 +380,36 @@ do
     ns.UI.sel = c.id draw("auction")
     ok("대기 아이템: 버튼 4개 (경매, 주사위, 뽀각, 삭제)", ns.UI.auc.b3.label.text == "뽀각" and ns.UI.auc.b4.label.text == "삭제")
     ns.UI.auc.b3.scripts.OnClick() draw("auction")
-    ok("뽀각 버튼: 주사위 대상으로 넘어가고 뽀각 표시", c.status == "dice" and c.de == true and ns.UI.auc.b2.label.text == "뽀각 취소")
+    ok("뽀각 버튼: 뽀각 대기로 넘어가고 주사위 대상에서는 빠짐", c.status == "de" and ns.UI.auc.b1.label.text == "뽀각 취소" and ns.CanRoll(c) == false)
+    ns.UI.auc.b1.scripts.OnClick() draw("auction")
+    ok("뽀각 취소: 원래 상태로", c.status == "wait" and c.de == nil)
+    ns.SetDE(c, true)
+    local d = ns.AddItem(live, L(9004, "유찰도끼"), "철수", 1)
+    d.status = "unsold" ns.SetDE(d, true)
+    local shard = "|cff0070dd|Hitem:14344::::::::60:::::|h[눈부신 큰 결정]|h|r"
+    local nBefore = #live.items
+    IN_INSTANCE = false      -- 던전 밖에서 부숴도 인식해야 한다
+    FIRE("CHAT_MSG_LOOT", "영희|1이;가; 아이템을 획득했습니다: " .. L(9100, "아무 장비") .. ".", "", "", "", "영희")
+    ok("던전 밖의 일반 획득은 기록하지 않음", #live.items == nBefore)
+    FIRE("CHAT_MSG_LOOT", "영희|1이;가; 아이템을 획득했습니다: " .. shard .. ".", "", "", "", "영희")
+    local mat = live.items[#live.items]
+    ok("다른 공대원이 뽀각: 재료가 주사위 대상으로 등록", #live.items == nBefore + 1 and mat.mat == true and mat.status == "dice" and mat.looter == "영희" and c.deDone == true and c.deBy == "영희" and d.deDone == nil)
+    FIRE("CHAT_MSG_LOOT", "영희|1이;가; 아이템을 획득했습니다: " .. shard .. "x2.", "", "", "", "영희")
+    ok("같은 재료는 한 줄로 합침 (1 + 2 = 3개), 두 번째 뽀각도 완료", #live.items == nBefore + 1 and mat.count == 3 and d.deDone == true)
+    FIRE("CHAT_MSG_LOOT", "영희|1이;가; 아이템을 획득했습니다: " .. shard .. ".", "", "", "", "영희")
+    ok("뽀각 대기가 없으면 재료 획득을 올리지 않음", #live.items == nBefore + 1 and mat.count == 3)
+    IN_INSTANCE = nil
+    ns.UI.sel = c.id draw("auction") ns.UI.sel = mat.id draw("auction")
+    c = mat
     draw("dice")
-    ok("주사위 탭: 유찰 2건 + 뽀각 1건이 대상 목록에", #ns.UI.dicePool.list.data >= 3)
+    ok("주사위 탭: 유찰 2건 + 재료 1건이 대상 목록에", #ns.UI.dicePool.list.data >= 3)
     ok("칸이 비면 굴리기 불가", ns.StartRoll() == false)
     ns.SetRollMode(a, "high") ns.SetRollMode(b, "high") ns.SetRollMode(c, "low") draw("dice")
     ok("하이 2개, 로우 1개 지정 (유찰 -> 주사위)", #ns.UI.pileHigh.list.data == 2 and #ns.UI.pileLow.list.data == 1 and a.status == "dice")
     ok("버튼 문구: 함께 굴리기", ns.UI.diceBoard.go.label.text == "하이 · 로우 함께 굴리기")
     sent = {}
     ns.UI.dicePool.say.scripts.OnClick() advance(1)
-    ok("하이 · 로우 고지", #sent == 2 and sent[1]:find("[주사위] 하이 : ", 1, true) and sent[1]:find("유찰방패", 1, true) and sent[2]:find("[주사위] 로우 : ", 1, true) and sent[2]:find("유찰활]|h|r(뽀각)", 1, true) ~= nil)
+    ok("하이 · 로우 고지", #sent == 2 and sent[1]:find("[주사위] 하이 : ", 1, true) and sent[1]:find("유찰방패", 1, true) and sent[2]:find("[주사위] 로우 : ", 1, true) and sent[2]:find("눈부신 큰 결정]|h|rx3", 1, true) ~= nil)
     sent = {}
     ns.UI.diceBoard.go.scripts.OnClick() advance(0.3) draw("dice")
     ok("함께 굴리기 시작 공지 + 하이/로우 아이템 줄", ns.roll ~= nil and sent[1]:find("가장 높은 사람이 하이, 가장 낮은 사람이 로우", 1, true) and sent[#sent - 1]:find("하이 : ", 1, true) and sent[#sent - 1]:find("유찰검", 1, true) and sent[#sent]:find("로우 : ", 1, true) ~= nil)

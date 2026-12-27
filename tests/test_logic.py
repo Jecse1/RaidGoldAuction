@@ -330,7 +330,7 @@ check('링크 줄 나눔: 한 줄 255자 이하', long[0] == 3 and long[1] <= 24
 # ---- 주사위 아이템 거래 인식
 s3 = lua.eval('sess()')
 lua.eval('item')(s3, lua.table(itemID=11, status='dice', winner='철수', rollN=40))
-lua.eval('item')(s3, lua.table(itemID=12, status='dice', de=True))
+lua.eval('item')(s3, lua.table(itemID=12, status='de', de=True))
 lua.eval('item')(s3, lua.table(itemID=13, status='dice'))
 check('건넬 아이템에 주사위 당첨 포함', len(list(Lg.ItemsToGive(s3, '철수').values())) == 1)
 Lg.ApplyTrade(s3, lua.table(who='영희', t=1, gaveItems=lua.table('|Hitem:11|h[a]|h')))

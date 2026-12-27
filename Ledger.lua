@@ -231,7 +231,7 @@ function L.ItemsToGive(session, who)
     local list = {}
     for _, it in ipairs(session.items) do
         if it.winner == who and not it.delivered and (it.status == "sold" or it.status == "done" or it.status == "anomaly"
-            or (it.status == "dice" and not it.de)) then
+            or (it.status == "dice" and not it.mat)) then
             list[#list + 1] = it
         end
     end
@@ -296,10 +296,10 @@ function L.ApplyTrade(session, tx)
         local mine, other, dice, diceMine, diceOther, deItem
         for _, it in ipairs(session.items) do
             if id and it.itemID == id and not it.delivered then
-                if it.status == "dice" then
-                    if it.de then
-                        if not it.deGiven then deItem = deItem or it end
-                    elseif it.winner == who then
+                if it.status == "de" then
+                    if not it.deGiven and not it.deDone then deItem = deItem or it end
+                elseif it.status == "dice" then
+                    if it.winner == who then
                         diceMine = diceMine or it
                     elseif it.winner then
                         diceOther = diceOther or it

@@ -32,10 +32,13 @@ end
 
 local function onLoot(text, arg2, _, _, arg5)
     if ns.isSecret(text) then return end
-    if not ns.InRecordedInstance() then return end
     local link = text:match(LINK)
     if not link then return end
+    local inside = ns.InRecordedInstance()
     local session = ns.Live()
+    -- 뽀각은 던전 밖에서 하기도 한다. 뽀각 대기 중인 아이템이 있으면 밖에서의 획득도 살펴본다.
+    local pendingDE = session and #ns.PendingDE(session) > 0
+    if not inside and not pendingDE then return end
     if not session then
         ns.CheckInstance()
         session = ns.Live()
@@ -63,6 +66,8 @@ local function onLoot(text, arg2, _, _, arg5)
     if not looter then return end
     looter = ns.Short(looter) or looter
     local count = tonumber(text:match("|h|rx(%d+)")) or 1
+    if pendingDE and ns.OnMaterialLoot(session, link, looter, count) then return end
+    if not inside then return end
     ns.AddItem(session, link, looter, count, where(), false)
 end
 

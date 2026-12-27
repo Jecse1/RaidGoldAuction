@@ -491,21 +491,94 @@ function ns.DicePool(session)
     return list
 end
 
--- 뽀각 처리: 아이템을 부수고 나온 재료를 주사위로 나눈다. 경매 대상에서 빠진다.
+-- 뽀각 처리: 아이템을 부수기로 표시한다. 경매와 주사위 대상에서 빠지고, 부숴서 나온 재료가 주사위 대상이 된다.
 function ns.CanDE(item)
-    return item and not item.delivered and not item.winner and not ns.InRoll(item) and ns.auctionItem ~= item
+    return item and not item.delivered and not item.winner and not item.mat and not ns.InRoll(item) and ns.auctionItem ~= item
         and (item.status == "wait" or item.status == "unsold" or item.status == "dice")
 end
 
 function ns.SetDE(item, on)
     local session = ns.View()
-    if not session or not ns.CanDE(item) then return false end
+    if not session then return false end
     if on then
-        item.status, item.de = "dice", true
-        ns.Log(session, "dice", item.id, "뽀각 처리 - 재료를 주사위로 분배")
-    elseif item.de then
-        item.de, item.deGiven = nil, nil
+        if not ns.CanDE(item) then return false end
+        item.dePrev = item.status
+        item.status, item.de, item.rollMode = "de", true, nil
+        ns.Log(session, "dice", item.id, "뽀각 처리 - 부숴서 나온 재료를 주사위로 분배")
+    elseif item.status == "de" and not item.deDone then
+        item.status = item.dePrev or "unsold"
+        item.de, item.deGiven, item.dePrev = nil, nil, nil
         ns.Log(session, "dice", item.id, "뽀각 처리 취소")
+    else
+        return false
+    end
+    ns.Refresh()
+    return true
+end
+
+-- 아직 부수지 않은 뽀각 대상
+function ns.PendingDE(session)
+    local list = {}
+    if session then
+        for _, it in ipairs(session.items) do
+            if it.status == "de" and not it.deDone then list[#list + 1] = it end
+        end
+    end
+    return list
+end
+
+local MAT_WORDS = { "정수", "가루", "결정", "조각", "수정" }
+function ns.IsEnchantMat(link)
+    local id = tonumber(link:match("item:(%d+)"))
+    local classID, subID
+    local info = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+    if id and info then
+        local ok, _, _, _, _, _, c, sc = pcall(info, id)
+        if ok then classID, subID = c, sc end
+    end
+    if classID == 7 and subID == 12 then return true end       -- 직업 용품 > 마법부여
+    if classID ~= nil and classID ~= 7 then return false end   -- 장비 등은 재료가 아니다
+    local name = link:match("%[(.-)%]") or ""
+    for _, w in ipairs(MAT_WORDS) do
+        if name:find(w, 1, true) then return true end
+    end
+    return false
+end
+
+-- 뽀각 대기 중인 아이템이 있을 때, 공대원이 마법부여 재료를 획득했다는 문구가 오면 그 재료를 주사위 대상으로 올린다.
+-- 처리했으면 true (획득 기록에 한 번 더 넣지 않도록).
+function ns.OnMaterialLoot(session, link, looter, count)
+    local pending = ns.PendingDE(session)
+    if #pending == 0 or not ns.IsEnchantMat(link) then return false end
+    local src
+    for _, it in ipairs(pending) do
+        if it.deGiven == looter then src = it break end
+    end
+    if not src then
+        for _, it in ipairs(pending) do
+            if not it.deGiven then src = it break end
+        end
+    end
+    if not src then return false end       -- 대기 중인 것은 모두 다른 담당자에게 넘긴 아이템
+    count = count or 1
+    local id = tonumber(link:match("item:(%d+)"))
+    local label = link .. (count > 1 and ("x" .. count) or "")
+    src.deDone, src.deBy, src.deOut, src.tDE = true, looter, label, time()
+    ns.Log(session, "dice", src.id, ("뽀각 완료 (%s): %s"):format(looter, label))
+    local mat
+    for _, it in ipairs(session.items) do
+        if it.mat and it.status == "dice" and it.itemID == id and it.looter == looter and not it.winner and not it.delivered and not ns.InRoll(it) then
+            mat = it
+            break
+        end
+    end
+    if mat then
+        mat.count = (mat.count or 1) + count
+        ns.Log(session, "dice", mat.id, ("뽀각 재료 추가: %s (합계 %d개, 보유 %s)"):format(label, mat.count, looter))
+    else
+        mat = ns.AddItem(session, link, looter, count, "뽀각", true)
+        mat.status, mat.mat = "dice", true
+        ns.Log(session, "dice", mat.id, ("뽀각 재료를 주사위 대상에 등록 (보유 %s)"):format(looter))
     end
     ns.Refresh()
     return true
@@ -526,7 +599,7 @@ function ns.SetCount(item, n)
 end
 
 function ns.DiceLabel(it)
-    return (it.link or it.name or "?") .. ((it.count or 1) > 1 and ("x" .. it.count) or "") .. (it.de and "(뽀각)" or "")
+    return (it.link or it.name or "?") .. ((it.count or 1) > 1 and ("x" .. it.count) or "")
 end
 
 -- 하이/로우 칸에 넣거나(mode = "high" | "low") 뺀다(nil).
@@ -656,7 +729,7 @@ end
 -- 목록에서 삭제: 낙찰 전 아이템만 지울 수 있다. 기록(로그)에는 삭제 사실이 남는다.
 function ns.CanRemove(item)
     if not item or ns.auctionItem == item or ns.InRoll(item) then return false end
-    return item.status == "wait" or item.status == "unsold" or item.status == "record" or (item.status == "dice" and not item.delivered)
+    return item.status == "wait" or item.status == "unsold" or item.status == "record" or item.status == "de" or (item.status == "dice" and not item.delivered)
 end
 
 function ns.RemoveItem(item)
@@ -794,6 +867,8 @@ ns.On("ADDON_LOADED", function(name)
     for _, s in ipairs(db.sessions) do
         for _, it in ipairs(s.items) do
             if it.status == "bidding" then it.status = "wait" end
+            -- 이전 판에서는 뽀각 아이템 자체를 주사위 대상으로 두었다. 이제는 재료를 굴리므로 뽀각 대기로 옮긴다.
+            if it.status == "dice" and it.de and not it.mat and not it.winner then it.status, it.rollMode = "de", nil end
         end
     end
     ns.db, ns.cfg = db, db.cfg

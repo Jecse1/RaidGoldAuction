@@ -20,7 +20,7 @@ local QUALITY_NAME = { [2] = "고급 이상", [3] = "희귀 이상", [4] = "영�
 local STATUS = {
     wait = { "대기", C.dim }, bidding = { "진행", C.accent }, sold = { "낙찰", C.gold },
     done = { "완료", C.green }, anomaly = { "이상거래", C.red }, dice = { "주사위", C.orange },
-    unsold = { "유찰", C.dim }, record = { "기록", C.dim },
+    unsold = { "유찰", C.dim }, record = { "기록", C.dim }, de = { "뽀각", C.orange },
 }
 local W, H = 960, 560
 
@@ -333,9 +333,12 @@ local function buildLoot(page)
             if it.winner then
                 r.tag:SetText(it.delivered and "전달" or "당첨")
                 r.sub:SetText(("%s%s"):format(cname(it.winner), it.rollN and ("  주사위 " .. it.rollN) or ""))
-            elseif it.de then
-                r.tag:SetText("뽀각")
+            elseif it.mat then
+                r.tag:SetText("재료")
             end
+        elseif it.status == "de" then
+            r.tag:SetText(it.deDone and "뽀각 완료" or "뽀각 대기")
+            if it.deDone then r.sub:SetText(("%s 뽀각"):format(cname(it.deBy))) end
         end
         local live = it.status == "bidding"
         color(r.tag, live and C.ink or st[2])
@@ -662,10 +665,17 @@ local function refreshAuction()
             p.priceLabel:SetText(it.status == "dice" and "주사위 분배" or "시작가")
             p.price:SetText(it.status == "dice" and "-" or tostring(it.start or ns.cfg.start))
             p.coin:SetShown(it.status ~= "dice")
-            p.priceLabel:SetText(it.status == "dice" and (it.de and "뽀각 후 주사위 분배" or "주사위 분배") or "시작가")
+            p.priceLabel:SetText(it.status == "dice" and (it.mat and "뽀각 재료 · 주사위 분배" or "주사위 분배") or (it.status == "de" and "뽀각" or "시작가"))
+            if it.status == "de" then
+                p.price:SetText("-")
+                p.coin:Hide()
+            end
             p.bidder:SetText(it.status == "dice" and (it.winner and ((it.rollN and ("당첨 " .. cname(it.winner) .. " (주사위 " .. it.rollN .. ")") or cname(it.winner))
-                    .. (it.delivered and " · 전달함" or (it.de and "" or " · 전달 대기")))
-                or (it.deGiven and ("뽀각 담당 " .. cname(it.deGiven) .. "에게 넘김") or "경매 제외 · 주사위 탭에서 굴리기")) or
+                    .. (it.delivered and " · 전달함" or (it.mat and (" · 재료 보유 " .. cname(it.looter)) or " · 전달 대기")))
+                or (it.mat and ("재료 보유 " .. cname(it.looter) .. " · 주사위 탭에서 굴리기") or "경매 제외 · 주사위 탭에서 굴리기")) or
+                (it.status == "de" and (it.deDone and (("뽀각 완료 · %s · 나온 재료는 주사위 탭에"):format(cname(it.deBy)))
+                    or (it.deGiven and ("담당 " .. cname(it.deGiven) .. "에게 넘김 · 부수면 재료가 주사위 탭에 올라갑니다")
+                        or "뽀각 대기 · 부수면 나온 재료가 주사위 탭에 올라갑니다"))) or
                 (it.status == "unsold" and "유찰 - 재경매 가능" or ""))
         end
         for i = #(it.bids or {}), 1, -1 do
@@ -697,7 +707,11 @@ local function refreshAuction()
         p.act4 = setButton(p.b4, "삭제", "danger", ns.CanRemove(it), function() ns.RemoveItem(it) end)
     elseif it.status == "dice" then
         p.act1 = setButton(p.b1, "대기로 되돌리기", nil, not it.delivered and not ns.InRoll(it), function() ns.SetDice(it, false) end)
-        p.act2 = setButton(p.b2, it.de and "뽀각 취소" or "뽀각", nil, ns.CanDE(it), function() ns.SetDE(it, not it.de) end)
+        p.act2 = setButton(p.b2, "뽀각", nil, ns.CanDE(it), function() ns.SetDE(it, true) end)
+        p.act3 = setButton(p.b3, "목록에서 삭제", "danger", ns.CanRemove(it), function() ns.RemoveItem(it) end)
+    elseif it.status == "de" then
+        p.act1 = setButton(p.b1, "뽀각 취소", nil, not it.deDone, function() ns.SetDE(it, false) end)
+        p.act2 = setButton(p.b2)
         p.act3 = setButton(p.b3, "목록에서 삭제", "danger", ns.CanRemove(it), function() ns.RemoveItem(it) end)
     elseif it.status == "record" then
         p.act1 = setButton(p.b1, "경매 대상 추가", nil, true, function()
@@ -1051,7 +1065,7 @@ end
 
 local function fillItemRow(r, it, showCount)
     r.icon:SetTexture(icon(it.itemID))
-    r.name:SetText((it.de and "|cfff2994a[뽀각]|r " or "") .. it.name .. ((showCount ~= false and (it.count or 1) > 1) and (" x" .. it.count) or ""))
+    r.name:SetText((it.mat and "|cfff2994a[재료]|r " or "") .. it.name .. ((showCount ~= false and (it.count or 1) > 1) and (" x" .. it.count) or ""))
     color(r.name, QUALITY[it.q] or C.text)
     r.iconEdge:Color(QUALITY[it.q] or C.line, 0.9)
 end
@@ -1122,7 +1136,7 @@ local function buildDice(page)
     p.empty:SetPoint("TOPLEFT", 20, -150)
     p.empty:SetWidth(260)
     p.empty:SetWordWrap(true)
-    p.empty:SetText("주사위로 나눌 아이템이 없습니다.\n\n유찰된 아이템과, 경매 탭에서 [주사위] 또는 [뽀각]으로 넘긴 아이템이 여기에 나옵니다.\n\n빠진 아이템은 아래 [아이템 추가]로 넣으세요.")
+    p.empty:SetText("주사위로 나눌 아이템이 없습니다.\n\n유찰된 아이템과 경매 탭에서 [주사위]로 넘긴 아이템, [뽀각] 처리 후 부숴서 나온 재료가 여기에 나옵니다.\n\n빠진 아이템은 아래 [아이템 추가]로 넣으세요.")
 
     UI.pileHigh = buildPile(page, "high", -48)
     UI.pileLow = buildPile(page, "low", -302)
@@ -1194,7 +1208,8 @@ local function refreshDice()
     end
     UI.dicePool.list:SetData(pool)
     UI.dicePool.empty:SetShown(#pool == 0)
-    UI.dicePool.note:SetText(("%d건"):format(#pool))
+    local waitDE = s and #ns.PendingDE(s) or 0
+    UI.dicePool.note:SetText(waitDE > 0 and ("%d건 · 뽀각 대기 %d"):format(#pool, waitDE) or ("%d건"):format(#pool))
     local r = ns.roll
     for mode, p in pairs({ high = UI.pileHigh, low = UI.pileLow }) do
         local data = (mode == "high") and hi or lo
@@ -1285,14 +1300,16 @@ local function summaryText(s)
     local div = pay and pay.divisor or s.divisor or math.max(1, #ns.Roster())
     local share = pay and pay.share or Ledger.Share(total, div)
     local mode = (pay and pay.mode or ns.cfg.payMode) == "party" and "파티 경유" or "개별 지급"
-    local out, deals, dice = {}, {}, {}
+    local out, deals, dice, des = {}, {}, {}, {}
     for _, it in ipairs(s.items) do
         if it.price then
             local st = (it.status == "done" and "완료") or (it.status == "anomaly" and "이상거래") or
                 ((it.paid or 0) > 0 and ("미수 " .. Ledger.FormatMoney(it.price * 10000 - it.paid)) or "수금 대기")
             deals[#deals + 1] = ("- %s: %s %d골 (%s)"):format(it.name, it.winner or "?", it.price, st)
+        elseif it.status == "de" then
+            des[#des + 1] = ("- %s: %s"):format(it.name, it.deDone and (("%s 뽀각 -> %s"):format(it.deBy or "?", plain(it.deOut or "?"))) or "뽀각 대기")
         elseif it.status == "dice" then
-            dice[#dice + 1] = ("- %s%s%s%s"):format(it.name .. ((it.count or 1) > 1 and (" x" .. it.count) or ""), it.de and " (뽀각)" or "", it.winner and (": " .. it.winner) or ": 미정",
+            dice[#dice + 1] = ("- %s%s%s%s"):format(it.name .. ((it.count or 1) > 1 and (" x" .. it.count) or ""), it.mat and " (뽀각 재료)" or "", it.winner and (": " .. it.winner) or ": 미정",
                 it.rollN and (" (주사위 " .. it.rollN .. ", " .. (ns.Roll.MODE_NAME[it.rollMode] or "") .. ")") or "")
         end
     end
@@ -1308,6 +1325,11 @@ local function summaryText(s)
         out[#out + 1] = ""
         out[#out + 1] = "주사위 분배"
         for _, line in ipairs(dice) do out[#out + 1] = line end
+    end
+    if #des > 0 then
+        out[#out + 1] = ""
+        out[#out + 1] = "뽀각"
+        for _, line in ipairs(des) do out[#out + 1] = line end
     end
     if pay then
         out[#out + 1] = ""
