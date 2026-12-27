@@ -58,7 +58,7 @@ local inRaid, roster = true, { { "공대장", 1 }, { "철수", 1 }, { "영희", 
 function IsInRaid() return inRaid end
 function IsInGroup() return inRaid end
 function GetNumGroupMembers() return #roster end
-function GetRaidRosterInfo(i) return roster[i][1], 0, roster[i][2], 60, "전사", "WARRIOR" end
+function GetRaidRosterInfo(i) return roster[i][1], (roster[i][1] == "공대장") and 2 or 0, roster[i][2], 60, "전사", "WARRIOR" end
 function UnitClass() return "사제", "PRIEST" end
 RAID_CLASS_COLORS = { WARRIOR = { r = 0.78, g = 0.61, b = 0.43 }, PRIEST = { r = 1, g = 1, b = 1 } }
 function UnitName(u)
@@ -70,7 +70,7 @@ function UnitName(u)
     end
 end
 function GetRealmName() return "서버" end
-function UnitIsGroupLeader() return true end
+function UnitIsGroupLeader() return (ME_FIRST or "공대장") == "공대장" end
 function UnitIsGroupAssistant() return false end
 function UnitGUID(u) return "Creature-0-4444-409-" .. (ZONE_UID or "111") .. "-12345-000012" end
 function IsInInstance() return IN_INSTANCE ~= false, "raid" end
@@ -110,7 +110,7 @@ ERR_TRADE_COMPLETE, ERR_TRADE_CANCELLED = "거래가 완료되었습니다.", "�
 setmetatable(_G, { __index = function(_, k) undefined[k] = true return nil end })
 
 local ns = {}
-for _, f in ipairs({ "Parser", "Auction", "Roll", "Ledger", "Core", "Loot", "Trade", "UI", "Demo" }) do
+for _, f in ipairs({ "Parser", "Auction", "Roll", "Ledger", "Core", "Share", "Loot", "Trade", "UI", "Demo" }) do
     assert(loadfile(ADDON_DIR .. "/" .. f .. ".lua"))("RaidGoldAuction", ns)
 end
 function FIRE(event, ...)
@@ -437,8 +437,19 @@ do
     tot = {}
     for _, t in ipairs(ns.DETotals(live)) do tot[t.name] = t.count end
     ok("산출물 직접 추가: 같은 재료는 합산(가루 7 + 2 = 9), 새 재료는 새 줄", tot["환영 가루"] == 9 and tot["마력의 결정체"] == 1)
+    draw("de")
+    local dustRow
+    for _, rr in ipairs(ns.UI.deTotal.list.rows) do if rr.data and rr.data.name == "환영 가루" then dustRow = rr end end
+    dustRow.cnt.text = "6" dustRow.cnt.scripts.OnEditFocusLost(dustRow.cnt)
+    tot = {}
+    for _, t in ipairs(ns.DETotals(live)) do tot[t.name] = t.count end
+    ok("산출물 개수 직접 수정 (9 -> 6)", tot["환영 가루"] == 6)
+    draw("de")
+    for _, rr in ipairs(ns.UI.deTotal.list.rows) do if rr.data and rr.data.name == "마력의 결정체" then rr.del.scripts.OnClick(rr.del) end end
+    tot = {}
+    for _, t in ipairs(ns.DETotals(live)) do tot[t.name] = t.count end
+    ok("산출물 삭제", tot["마력의 결정체"] == nil and tot["환영 가루"] == 6)
     ns.UI.deTotal.add.scripts.OnClick()
-    live.items[#live.items].status = "removed"
     mat.looter = "영희"
     local e4 = ns.AddItem(live, L(9008, "뽀각D"), "공대장", 1) ns.SetDE(e4, true)
     draw("de") ns.UI.deList.list.rows[1].fin.scripts.OnClick() draw("de")
@@ -504,6 +515,129 @@ do
     last.status, live.items[#live.items - 1].status = "removed", "removed"
 end
 
+-- 화면 공유: 진행자가 보낸 전문을 다른 설치자가 받아 보기 전용으로 본다.
+do
+    local S = ns.Share
+    local wire = {}
+    C_ChatInfo = { SendAddonMessage = function(prefix, msg, ch) wire[#wire + 1] = { prefix = prefix, msg = msg, ch = ch } return 0 end,
+        RegisterAddonMessagePrefix = function() return true end }
+    local live = ns.Live()
+    local function deliver()            -- 쌓인 전문을 "철수"의 애드온이 받은 것으로 처리
+        local list = wire
+        wire = {}
+        ME_FIRST = "철수"
+        for _, m in ipairs(list) do FIRE("CHAT_MSG_ADDON", m.prefix, m.msg, m.ch, "공대장-서버") end
+        ME_FIRST = nil
+        return #list
+    end
+    ns.Refresh() advance(90)
+    local maxLen, allRaid = 0, true
+    for _, m in ipairs(wire) do
+        maxLen = math.max(maxLen, #m.msg)
+        if m.ch ~= "RAID" or m.prefix ~= "RGAuction" then allRaid = false end
+    end
+    ok("공유: 전문은 255바이트 이하, 공격대 애드온 채널로", #wire > 3 and maxLen <= 255 and allRaid and S.QueueSize() == 0)
+    local nShared = 0
+    for _, it in ipairs(live.items) do
+        if it.status ~= "removed" and (it.auc or it.mat or it.price or it.status == "dice" or it.status == "de") then nShared = nShared + 1 end
+    end
+    ns.viewId = nil
+    deliver()
+    local r = S.remote
+    local nGot = 0
+    for _, it in ipairs(r and r.items or {}) do if it.status ~= "removed" then nGot = nGot + 1 end end
+    ok("공유: 받는 쪽에 보기용 사본 생성, 아이템 수 일치", r ~= nil and r.host == "공대장" and nGot == nShared and nShared > 5)
+    ok("공유: 처음 받으면 그 화면으로 전환", ns.viewId == "remote" and ns.View() == r)
+    local function find(name) for _, it in ipairs(r.items) do if it.name == name then return it end end end
+    local src
+    for _, it in ipairs(live.items) do if it.name == "유찰검" then src = it end end
+    local got = find("유찰검")
+    ok("공유: 주사위 당첨·전달 상태가 그대로", got and got.status == src.status and got.winner == "민수" and got.rollN == 55 and got.delivered == true and got.itemID == 9001)
+    local e3 = find("뽀각C")
+    ok("공유: 뽀각 결과(재료, 개수) 전달", e3 == nil or (e3.deDone and e3.deOut and e3.deOut:find("환영 가루", 1, true) ~= nil))
+    local sold
+    for _, it in ipairs(live.items) do if it.price and it.bids and #it.bids > 0 then sold = it break end end
+    local gsold
+    for _, it in ipairs(r.items) do if sold and it.hostId == sold.id then gsold = it end end
+    ok("공유: 낙찰가·낙찰자·입찰 내역", sold == nil or (gsold and gsold.price == sold.price and gsold.winner == sold.winner and #gsold.bids == math.min(20, #sold.bids)))
+    for _, pg in ipairs({ "auction", "dice", "de", "log", "settings" }) do draw(pg) end
+    for i = 1, #r.items do ns.UI.sel = i draw("auction") end
+    ok("공유: 창 제목에 보기 전용 표시", ns.UI.frame.sess.text:find("보기 전용", 1, true) ~= nil and ns.UI.frame.sess.text:find("공대장", 1, true) ~= nil)
+    -- 보기 전용: 조작 버튼은 듣지 않고, 이동 버튼은 동작
+    ns.UI.page = "dice" draw("dice")
+    sent = {}
+    local before = S.PackItem(r.items[1])
+    ns.UI.dicePool.say.scripts.OnClick() ns.UI.diceBoard.go.scripts.OnClick() ns.UI.loot.out.scripts.OnClick() ns.UI.loot.rules.scripts.OnClick()
+    ns.UI.sel = 1 draw("auction")
+    for _, b in ipairs({ ns.UI.auc.b1, ns.UI.auc.b2, ns.UI.auc.b3, ns.UI.auc.b4 }) do if b.scripts.OnClick then b.scripts.OnClick(b) end end
+    advance(2)
+    local chatSent = 0
+    for _, m in ipairs(sent) do if m:find("^RAID ") then chatSent = chatSent + 1 end end
+    ok("공유: 받은 화면에서는 조작 불가 (채팅 전송·주사위·삭제 모두 막힘)", chatSent == 0 and ns.roll == nil and S.PackItem(r.items[1]) == before)
+    ns.UI.frame.tabs.log.scripts.OnClick() draw("log")
+    ok("공유: 탭 이동은 가능", ns.UI.page == "log")
+    ns.UI.frame.prev.scripts.OnClick() draw("auction")
+    ok("공유: < 버튼으로 내 기록으로 돌아가기", ns.viewId ~= "remote" and ns.View() ~= r)
+    ns.UI.frame.next.scripts.OnClick() draw("auction")
+    ok("공유: > 버튼으로 다시 공유 화면", ns.viewId == "remote")
+    -- 진행 중인 경매가 실시간으로 넘어온다
+    ns.viewId = nil
+    wire = {}
+    local w = ns.AddItem(live, "|cffa335ee|Hitem:9500::::::::60:::::|h[공유 시험검]|h|r", "철수", 1)
+    ns.StartAuction(w) advance(5.5)
+    FIRE("CHAT_MSG_RAID", "70", "철수-서버") advance(0.2) FIRE("CHAT_MSG_RAID", "120", "영희-서버") advance(1.6)
+    deliver()
+    ns.viewId = "remote"
+    local gw = find("공유 시험검")
+    ok("공유: 진행 중인 경매의 최고 입찰", gw and gw.status == "bidding" and r.auction ~= nil and r.auctionIds[gw.id] == true and r.auction:Top().name == "영희" and r.auction:Top().amount == 120)
+    draw("auction")
+    ok("공유: 새 경매가 시작되면 그 아이템을 보여 줌", ns.UI.sel == gw.id and ns.UI.auc.price.text == "120")
+    ns.viewId = nil
+    advance(12) deliver()
+    ok("공유: 낙찰 결과 반영", gw.hostId == w.id and find("공유 시험검").status == "sold" and find("공유 시험검").winner == "영희" and r.auction == nil)
+    -- 주사위 순위
+    local z = ns.AddItem(live, "|cffa335ee|Hitem:9501::::::::60:::::|h[공유 주사위템]|h|r", "철수", 1)
+    z.status = "unsold" ns.SetRollMode(z, "high")
+    ns.StartRoll() advance(0.3)
+    FIRE("CHAT_MSG_SYSTEM", "철수님이 주사위를 굴려 81이 나왔습니다. (1-100)") FIRE("CHAT_MSG_SYSTEM", "영희님이 주사위를 굴려 12가 나왔습니다. (1-100)")
+    advance(1.6) deliver()
+    ok("공유: 진행 중인 주사위 순위", r.roll ~= nil and #r.roll:Board() == 2 and r.roll:Board()[1].name == "철수" and r.roll:Remaining(now) > 5)
+    ns.viewId = "remote" draw("dice") ns.viewId = nil
+    ns.roll:ForceEnd() advance(1.6) deliver()
+    ok("공유: 주사위 결과", r.roll == nil and r.lastRoll and r.lastRoll.winners.high == "철수" and find("공유 주사위템").winner == "철수")
+    -- 삭제와 정산
+    local y = ns.AddItem(live, "|cffa335ee|Hitem:9502::::::::60:::::|h[지울템]|h|r", "철수", 1)
+    advance(1.6) deliver()
+    ok("공유: 새 아이템 추가 반영", find("지울템") ~= nil)
+    ns.RemoveItem(y) advance(1.6) deliver()
+    ok("공유: 삭제 반영", find("지울템").status == "removed")
+    ns.viewId = "remote" draw("auction") draw("log") ns.viewId = nil
+    -- 권한 없는 사람이 보낸 내용은 무시
+    ME_FIRST = "철수"
+    local fake = "S\1" .. r.sid .. "\1h\1" .. "1\1" .. "1\1" .. "가짜 레이드\1" .. "1\1" .. "1"
+    FIRE("CHAT_MSG_ADDON", "RGAuction", fake, "RAID", "영희-서버")
+    ME_FIRST = nil
+    ok("공유: 공격대장·부공격대장이 아닌 사람의 전문은 무시", r.name ~= "가짜 레이드")
+    -- 긴 내용은 여러 전문으로 나뉘었다가 합쳐진다
+    local long = ("가"):rep(300)
+    local chunks = S.Chunks(long, 210)
+    local okUtf = true
+    for _, c in ipairs(chunks) do if #c % 3 ~= 0 or #c > 210 then okUtf = false end end
+    ok("공유: 한글이 중간에 잘리지 않게 나눔", #chunks == 5 and okUtf and table.concat(chunks) == long)
+    -- 다시 보내 달라는 요청
+    wire = {}
+    FIRE("CHAT_MSG_ADDON", "RGAuction", "Q", "RAID", "철수-서버") advance(60)
+    ok("공유: 요청을 받으면 전체를 다시 보냄", #wire > 3)
+    wire = {}
+    -- 공유 끄기 -> 받는 쪽 사본 정리
+    ns.cfg.share = false ns.Refresh() advance(2) deliver()
+    ok("공유: 진행자가 공유를 끄면 받는 쪽 화면도 닫힘", S.remote == nil and ns.viewId ~= "remote")
+    ns.cfg.share = true
+    w.status, z.status = "removed", "removed"
+    C_ChatInfo = nil
+    ns.Refresh() advance(2)
+end
+
 -- 다음 주(귀속 번호 변경) -> 새 레이드
 LOCK_ID = 888 FIRE("UPDATE_INSTANCE_INFO")
 ok("귀속 번호가 다르면 새 레이드", #ns.db.sessions == 2 and ns.Live() ~= s and ns.Live().lockId == 888)
@@ -537,6 +671,17 @@ ok("더미: 상태별 아이템", d.items[1].status == "done" and d.items[2].sta
 ok("더미: 분배 20명, 2파티 지급 완료", d.payout.divisor == 20 and d.payout.share == 100000 and d.payout.parties[2].done and not d.payout.parties[3].done and ns.Ledger.OpenAnomalies(d) == 1)
 for _, pg in ipairs({ "auction", "log", "settings" }) do draw(pg) end
 for i = 1, #d.items do ns.UI.sel = i ns.UI.tab2 = (i % 2 == 0) and "pay" or "deal" draw("auction") end
+do
+    local S = ns.Share
+    local mirror = { id = "remote", remote = true, host = "공대장", sid = "x", name = "t", started = 0, items = {}, map = {}, log = {}, chat = {}, trades = {}, anomalies = {} }
+    S.Apply(mirror, "p", S.PackSettle(d))
+    for _, it in ipairs(d.items) do if it.price then S.Apply(mirror, "i" .. it.id, S.PackItem(it)) end end
+    ok("공유: 분배 현황과 이상거래 전달", mirror.payout and mirror.payout.divisor == 20 and mirror.payout.share == 100000 and mirror.payout.parties[2].done == true
+        and mirror.payout.parties[3].done == false and #mirror.anomalies == 1 and ns.Ledger.Total(mirror) == ns.Ledger.Total(d) and ns.Ledger.Pending(mirror) == ns.Ledger.Pending(d))
+    S.remote = mirror ns.viewId = "remote"
+    ns.UI.tab2 = "pay" draw("auction") ns.UI.tab2 = "deal" draw("auction") draw("log")
+    S.remote = nil ns.viewId = nil
+end
 ok("더미: 대기 아이템으로 경매 가능", ns.StartAuction(d.items[7]) == true)
 advance(5.5) SlashCmdList.RAIDGOLDAUCTION("sim 철수 60") advance(11)
 ok("더미: 경매 낙찰", d.items[7].status == "sold")

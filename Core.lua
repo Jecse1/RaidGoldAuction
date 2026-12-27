@@ -20,6 +20,8 @@ ns.defaults = {
     rollTime = 15,       -- 주사위 제한 시간(초)
     payMode = "party",   -- 분배 지급 방식: party | each
     recordParty = false, -- 5인 던전에서도 기록 (시험용)
+    share = true,        -- 내가 공격대장/부공격대장이면 내 경매 화면을 같은 공격대의 설치자에게 공유
+    shareRecv = true,    -- 진행자가 공유하는 화면을 받아서 보기 (보기 전용)
     minimapAngle = 215,
 }
 
@@ -63,6 +65,7 @@ end
 function ns.Live() return ns.db.live and ns.Session(ns.db.live) or nil end
 
 function ns.View()
+    if ns.viewId == "remote" and ns.Share and ns.Share.remote then return ns.Share.remote end
     local s = ns.viewId and ns.Session(ns.viewId)
     return s or ns.Live() or ns.db.sessions[#ns.db.sessions]
 end
@@ -696,6 +699,44 @@ function ns.DETotals(session)
     return list
 end
 
+-- 산출물 합계를 직접 고친다. 이미 당첨자가 정해졌거나 건넨 분량은 건드리지 않는다. (n = 0 이면 미분배분 삭제)
+function ns.SetMatTotal(itemID, n)
+    local session = ns.View()
+    n = tonumber(n)
+    if not session or session.remote or not itemID or not n then return false end
+    n = math.max(0, math.min(9999, math.floor(n)))
+    local fixed, open = 0, {}
+    for _, it in ipairs(session.items) do
+        if it.mat and it.status ~= "removed" and it.itemID == itemID then
+            if it.winner or it.delivered or ns.InRoll(it) then fixed = fixed + (it.count or 1) else open[#open + 1] = it end
+        end
+    end
+    local want = n - fixed
+    if want < 0 then
+        ns.Print(("이미 당첨·전달된 %d개보다 적게는 줄일 수 없습니다."):format(fixed))
+        ns.Refresh()
+        return false
+    end
+    if #open == 0 then
+        if want == 0 then ns.Refresh() return true end
+        ns.Print("미분배 재료 줄이 없습니다. [산출물 추가]로 넣으세요.")
+        ns.Refresh()
+        return false
+    end
+    local me = ns.Me()
+    table.sort(open, function(a, b) return (a.looter == me and 1 or 0) > (b.looter == me and 1 or 0) end)
+    for i, it in ipairs(open) do
+        if i == 1 and want > 0 then
+            it.count = want
+        else
+            it.status, it.auc, it.rollMode = "removed", false, nil
+        end
+    end
+    ns.Log(session, "dice", open[1].id, want > 0 and ("뽀각 산출물 개수를 직접 수정: 합계 %d개"):format(n) or "뽀각 산출물에서 삭제 (미분배분)")
+    ns.Refresh()
+    return true
+end
+
 function ns.AnnounceDE()
     local session = ns.Live()
     local totals = ns.DETotals(session)
@@ -930,6 +971,7 @@ function ns.AnnounceRules()
 end
 
 function ns.Refresh()
+    if ns.Share then ns.Share.Dirty() end
     if ns.UI and ns.UI.Refresh then ns.UI.Refresh() end
 end
 
@@ -995,6 +1037,7 @@ ns.On("ADDON_LOADED", function(name)
         end
     end
     ns.db, ns.cfg = db, db.cfg
+    if ns.Share then ns.Share.Init() end
     if ns.UI and ns.UI.Init then ns.UI.Init() end
 end)
 

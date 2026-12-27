@@ -12,6 +12,7 @@ Auction.lua
 Roll.lua
 Ledger.lua
 Core.lua
+Share.lua
 Loot.lua
 Trade.lua
 UI.lua

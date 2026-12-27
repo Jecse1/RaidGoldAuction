@@ -87,8 +87,32 @@ local function panel(parent, title, x, w, h)
     return f
 end
 
+-- 공유받은 화면은 보기 전용: 이동(탭, 목록 전환)을 뺀 모든 버튼과 입력을 막는다. 설정 탭은 내 설정이라 그대로 둔다.
+local lockNoticeAt = -100
+function UI.Locked()
+    local s = ns.View()
+    return s and s.remote and (UI.page or "auction") ~= "settings" or false
+end
+local function lockNotice()
+    if GetTime() - lockNoticeAt > 5 then
+        lockNoticeAt = GetTime()
+        ns.Print("공유받은 화면은 보기 전용입니다. 조작은 진행자만 할 수 있습니다.")
+    end
+end
+
 local function button(parent, text, w, h, kind)
     local b = CreateFrame("Button", nil, parent)
+    local rawSetScript = b.SetScript
+    function b:SetScript(event, fn)
+        if event == "OnClick" and fn then
+            rawSetScript(self, event, function(...)
+                if not self.nav and UI.Locked() then lockNotice() return end
+                return fn(...)
+            end)
+        else
+            rawSetScript(self, event, fn)
+        end
+    end
     b:SetSize(w, h or 26)
     b.bg = tex(b, "BACKGROUND", C.row)
     b.bg:SetAllPoints()
@@ -160,7 +184,7 @@ local function edit(parent, w, numeric, onCommit)
     local function commit(self)
         if self.committing then return end
         self.committing = true
-        if onCommit then onCommit(tonumber(self:GetText())) end
+        if onCommit and not UI.Locked() then onCommit(tonumber(self:GetText())) elseif onCommit then ns.Refresh() end
         self.committing = false
     end
     e:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
@@ -297,6 +321,7 @@ local function buildLoot(page)
     p.fAuc:SetPoint("TOPLEFT", 12, -44)
     p.fAll = button(p, "전체 획득 기록", 126, 22)
     p.fAll:SetPoint("LEFT", p.fAuc, "RIGHT", 4, 0)
+    p.fAuc.nav, p.fAll.nav = true, true
     p.fAuc:SetScript("OnClick", function() UI.showAll = false ns.Refresh() end)
     p.fAll:SetScript("OnClick", function() UI.showAll = true ns.Refresh() end)
 
@@ -613,6 +638,7 @@ local function refreshAuction()
     p.hint:Hide()
 
     local a = (ns.auctionItem == it) and ns.auction or nil
+    if s.remote then a = (s.auction and s.auctionIds and s.auctionIds[it.id]) and s.auction or nil end
     local st = STATUS[it.status] or STATUS.record
     p.icon:SetTexture(icon(it.itemID))
     p.name:SetText(it.name)
@@ -760,6 +786,8 @@ local function updateBar()
     if not p or not p.bar:IsVisible() then return end
     local it = selected()
     local a = (it and ns.auctionItem == it) and ns.auction or nil
+    local vs = session()
+    if vs and vs.remote then a = (it and vs.auction and vs.auctionIds and vs.auctionIds[it.id]) and vs.auction or nil end
     if not a then
         p.fill:Hide()
         p.count:SetText("")
@@ -926,6 +954,7 @@ local function buildSettle(page)
     p.tDeal = button(p.body, "거래 내역", 138, 22)
     p.tDeal:SetPoint("TOPLEFT", 0, -216)
     p.tPay = button(p.body, "분배 현황", 138, 22)
+    p.tDeal.nav, p.tPay.nav = true, true
     p.tPay:SetPoint("LEFT", p.tDeal, "RIGHT", 4, 0)
     p.tDeal:SetScript("OnClick", function() UI.tab2 = "deal" ns.Refresh() end)
     p.tPay:SetScript("OnClick", function() UI.tab2 = "pay" ns.Refresh() end)
@@ -1231,6 +1260,8 @@ local function refreshDice()
     local waitDE = s and #ns.PendingDE(s) or 0
     UI.dicePool.note:SetText(waitDE > 0 and ("%d건 · 뽀각 대기 %d"):format(#pool, waitDE) or ("%d건"):format(#pool))
     local r = ns.roll
+    local lastRoll = ns.lastRoll
+    if s and s.remote then r, lastRoll = s.roll, s.lastRoll end
     for mode, p in pairs({ high = UI.pileHigh, low = UI.pileLow }) do
         local data = (mode == "high") and hi or lo
         p.list:SetData(data)
@@ -1245,9 +1276,9 @@ local function refreshDice()
     local board = {}
     if r then
         board = r:Board()
-    elseif ns.lastRoll and s and ns.lastRoll.session == s.id then
-        board = ns.lastRoll.board
-        local lr, parts = ns.lastRoll, {}
+    elseif lastRoll and s and lastRoll.session == s.id then
+        board = lastRoll.board
+        local lr, parts = lastRoll, {}
         for _, mode in ipairs({ "high", "low" }) do
             if lr.winners[mode] then parts[#parts + 1] = ns.Roll.MODE_NAME[mode] .. " " .. cname(lr.winners[mode]) end
         end
@@ -1255,7 +1286,7 @@ local function refreshDice()
             or (lr.result == "none" and "결과 · 당첨자 없음 (다시 굴리세요)" or "주사위가 취소되었습니다."))
     else
         q.state:SetText(live and "하이 · 로우 칸에 아이템을 넣고 굴리기를 시작하세요.\n한 번 굴려 가장 높은 사람이 하이, 가장 낮은 사람이 로우를 가져갑니다."
-            or "지난 레이드입니다. (보기 전용)")
+            or (s and s.remote and "진행자가 주사위를 시작하면 여기에 순위가 나옵니다. (보기 전용)" or "지난 레이드입니다. (보기 전용)"))
     end
     q.board:SetData(board)
     q.note:SetText(r and ("참여 %d명"):format(#board) or "")
@@ -1265,6 +1296,8 @@ end
 
 local function updateRollClock()
     local r = ns.roll
+    local vs = session()
+    if vs and vs.remote then r = vs.roll end
     if not r or not UI.diceBoard or (UI.page or "auction") ~= "dice" then return end
     UI.diceBoard.state:SetText(("진행 중 · 남은 시간 %d초\n공대원이 /주사위 100 을 굴리면 아래에 쌓입니다."):format(
         math.ceil(r:Remaining(GetTime()))))
@@ -1313,7 +1346,7 @@ local function buildDE(page)
     local q = panel(page, "총 산출물", 560, 388, 500)
     UI.deTotal = q
     q.list = list(q, 364, 384, 32, function(r)
-        itemRow(r, 150)
+        itemRow(r, 118)
         r:SetScript("OnEnter", function(self)
             if self.data and self.data.link then
                 GameTooltip:SetOwner(self, "ANCHOR_LEFT")
@@ -1321,18 +1354,27 @@ local function buildDE(page)
                 GameTooltip:Show()
             end
         end)
-        r.n = fs(r, 13, C.gold, "RIGHT")
-        r.n:SetPoint("RIGHT", -118, 0)
+        r.del = button(r, "삭제", 38, 20, "danger")
+        r.del:SetPoint("RIGHT", -6, 0)
+        r.del:SetScript("OnClick", function() if r.data then ns.SetMatTotal(r.data.itemID, r.data.count - r.data.open) end end)
         r.state = fs(r, 11, C.dim, "RIGHT")
-        r.state:SetPoint("RIGHT", -8, 0)
-        r.state:SetWidth(104)
+        r.state:SetPoint("RIGHT", r.del, "LEFT", -6, 0)
+        r.state:SetWidth(92)
         r.state:SetWordWrap(false)
+        r.cnt = edit(r, 40, true, function(v)
+            if r.editItem and v then ns.SetMatTotal(r.editItem, v) else ns.Refresh() end
+        end)
+        r.cnt:SetSize(40, 20)
+        r.cnt:SetMaxLetters(4)
+        r.cnt:SetPoint("RIGHT", r.state, "LEFT", -6, 0)
     end, function(r, t)
         r.icon:SetTexture(icon(t.itemID))
         r.name:SetText(t.name)
         color(r.name, QUALITY[t.q] or C.text)
         r.iconEdge:Color(QUALITY[t.q] or C.line, 0.9)
-        r.n:SetText("x" .. t.count)
+        if not r.cnt:HasFocus() then r.editItem = t.itemID end
+        r.cnt:Set(t.count)
+        r.del:SetOn(t.open > 0)
         local parts = {}
         if t.open > 0 then parts[#parts + 1] = "미분배 " .. t.open end
         if t.won > 0 then parts[#parts + 1] = "당첨 " .. t.won end
@@ -1382,8 +1424,8 @@ end
 
 -- ---------------------------------------------------------------- 로그
 local LOG_FILTERS = {
-    { "all", "전체" }, { "item", "선택 아이템" }, { "loot", "전리품" }, { "trade", "거래 · 분배" }, { "anomaly", "이상거래" },
-    { "summary", "정산 요약" },
+    { "summary", "정산 요약" }, { "all", "전체" }, { "item", "선택 아이템" }, { "loot", "전리품" }, { "trade", "거래 · 분배" },
+    { "anomaly", "이상거래" },
 }
 local LOG_KINDS = {
     loot = { loot = true, boss = true, dice = true, remove = true, roll = true },
@@ -1501,6 +1543,7 @@ local function buildLog(page)
     for i, f in ipairs(LOG_FILTERS) do
         local b = button(p, f[2], 110, 22)
         b:SetPoint("TOPLEFT", 12 + (i - 1) * 114, -44)
+        b.nav = true
         b:SetScript("OnClick", function() UI.logFilter = f[1] ns.Refresh() end)
         p.filters[f[1]] = b
     end
@@ -1530,7 +1573,7 @@ end
 
 local function refreshLog()
     local p, s = UI.log, session()
-    local filter = UI.logFilter or "all"
+    local filter = UI.logFilter or "summary"
     for key, b in pairs(p.filters) do b:SetKind(key == filter and "on" or nil) end
     if p.edit:HasFocus() then return end
     local text = "기록된 레이드가 없습니다."
@@ -1594,11 +1637,13 @@ local function buildSettings(page)
         { "autoFill", "거래창을 열면 줄 금액(분배금, 초과분 반환)을 자동 입력" },
         { "chatAll", "레이드 전체 시간의 채팅 저장 (끄면 경매 구간만)" },
         { "recordParty", "5인 던전에서도 기록 (시험용)" },
+        { "share", "공격대장·부공격대장일 때 내 경매 화면을 설치자에게 공유" },
+        { "shareRecv", "진행자가 공유하는 화면 받기 (보기 전용)" },
     }
     p.checks = {}
     for i, c in ipairs(checks) do
         local b = check(p, c[2], function() return ns.cfg[c[1]] end, function(v) ns.cfg[c[1]] = v end)
-        b:SetPoint("TOPLEFT", 16, -310 - (i - 1) * 23)
+        b:SetPoint("TOPLEFT", 16, -306 - (i - 1) * 20)
         p.checks[i] = b
     end
     local note = fs(p, 11, C.dim)
@@ -1719,10 +1764,13 @@ local function build()
     f.next = button(f, ">", 22, 22, "quiet")
     f.next:SetPoint("LEFT", f.sess, "RIGHT", 6, 0)
     local function step(d)
-        local list, cur = ns.db.sessions, session()
+        local cur = session()
         if not cur then return end
-        for i, s in ipairs(list) do
-            if s.id == cur.id and list[i + d] then
+        local list = {}
+        for i, x in ipairs(ns.db.sessions) do list[i] = x end
+        if ns.Share and ns.Share.remote then list[#list + 1] = ns.Share.remote end   -- 공유받은 화면은 맨 뒤에 둔다
+        for i, x in ipairs(list) do
+            if x.id == cur.id and list[i + d] then
                 ns.viewId = list[i + d].id
                 UI.sel = nil
                 break
@@ -1730,10 +1778,12 @@ local function build()
         end
         ns.Refresh()
     end
+    f.prev.nav, f.next.nav = true, true
     f.prev:SetScript("OnClick", function() step(-1) end)
     f.next:SetScript("OnClick", function() step(1) end)
 
     local close = button(f, "닫기", 44, 22, "quiet")
+    close.nav = true
     close:SetPoint("TOPRIGHT", -12, -12)
     close:SetScript("OnClick", function() f:Hide() end)
 
@@ -1746,6 +1796,7 @@ local function build()
         b.under:SetHeight(2)
         b.under:SetPoint("BOTTOMLEFT", 8, -2)
         b.under:SetPoint("BOTTOMRIGHT", -8, -2)
+        b.nav = true
         b:SetScript("OnClick", function() commitEdits() UI.page = t[1] ns.Refresh() end)
         f.tabs[t[1]] = b
         local page = CreateFrame("Frame", nil, f)
@@ -1786,6 +1837,13 @@ function UI.Draw()
         UI.sel = ns.auctionItem.id     -- 경매가 시작되면 그 아이템을 보여 준다
     end
     UI.lastAuction = ns.auctionItem
+    if s and s.remote then
+        -- 진행자가 새 경매를 시작하면 그 아이템을 보여 준다.
+        local cur
+        for id in pairs(s.auctionIds or {}) do if not cur or id < cur then cur = id end end
+        if cur and UI.lastRemoteAuction ~= cur then UI.sel = cur end
+        UI.lastRemoteAuction = cur
+    end
     local page = UI.page or "auction"
     for key, frame in pairs(f.pages) do frame:SetShown(key == page) end
     for key, b in pairs(f.tabs) do
@@ -1793,7 +1851,9 @@ function UI.Draw()
         color(b.label, key == page and C.accent or C.dim)
         b.under:SetShown(key == page)
     end
-    if s then
+    if s and s.remote then
+        f.sess:SetText(("|cff5cd685공유|r · %s의 화면 · %s (보기 전용)"):format(s.host or "?", s.name or "레이드"))
+    elseif s then
         f.sess:SetText(("%s · %s%s"):format(s.name or "레이드", date("%m/%d %H:%M", s.started), isLive(s) and " · 기록 중" or ""))
     else
         f.sess:SetText("기록된 레이드 없음")
