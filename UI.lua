@@ -343,7 +343,7 @@ local function buildLoot(page)
             end
         elseif it.status == "de" then
             r.tag:SetText(it.deDone and "뽀각 완료" or "뽀각 대기")
-            if it.deDone then r.sub:SetText(("%s 뽀각"):format(cname(it.deBy))) end
+            if it.deDone then r.sub:SetText(("-> %s%s"):format(plain(it.deOut or "?"):gsub("^%[(.-)%]", "%1"), it.deGuess and " (추정)" or "")) end
         end
         local live = it.status == "bidding"
         color(r.tag, live and C.ink or st[2])
@@ -680,7 +680,7 @@ local function refreshAuction()
             p.bidder:SetText(it.status == "dice" and (it.winner and ((it.rollN and ("당첨 " .. cname(it.winner) .. " (주사위 " .. it.rollN .. ")") or cname(it.winner))
                     .. (it.delivered and " · 전달함" or (it.mat and (" · 재료 보유 " .. cname(it.looter)) or " · 전달 대기")))
                 or (it.mat and ("재료 보유 " .. cname(it.looter) .. " · 주사위 탭에서 굴리기") or "경매 제외 · 주사위 탭에서 굴리기")) or
-                (it.status == "de" and (it.deDone and (("%s 뽀각 → %s"):format(cname(it.deBy), plain(it.deOut or "?")))
+                (it.status == "de" and (it.deDone and (("%s 뽀각 → %s%s"):format(cname(it.deBy), plain(it.deOut or "?"), it.deGuess and " (순서 추정)" or ""))
                     or (it.deGiven and ("담당 " .. cname(it.deGiven) .. "에게 넘김 · 재료 대기")
                         or "뽀각 대기 · 재료가 나오면 주사위 탭으로"))) or
                 (it.status == "unsold" and "유찰 - 재경매 가능" or ""))
@@ -1310,7 +1310,7 @@ local function summaryText(s)
                 ((it.paid or 0) > 0 and ("미수 " .. Ledger.FormatMoney(it.price * 10000 - it.paid)) or "수금 대기")
             deals[#deals + 1] = ("- %s: %s %d골 (%s)"):format(it.name, it.winner or "?", it.price, st)
         elseif it.status == "de" then
-            des[#des + 1] = ("- %s: %s"):format(it.name, it.deDone and (("%s 뽀각 -> %s"):format(it.deBy or "?", plain(it.deOut or "?"))) or "뽀각 대기")
+            des[#des + 1] = ("- %s: %s"):format(it.name, it.deDone and (("%s 뽀각 -> %s%s"):format(it.deBy or "?", plain(it.deOut or "?"), it.deGuess and " (순서 추정)" or "")) or "뽀각 대기")
         elseif it.status == "dice" then
             dice[#dice + 1] = ("- %s%s%s%s"):format(it.name .. ((it.count or 1) > 1 and (" x" .. it.count) or ""), it.mat and " (뽀각 재료)" or "", it.winner and (": " .. it.winner) or ": 미정",
                 it.rollN and (" (주사위 " .. it.rollN .. ", " .. (ns.Roll.MODE_NAME[it.rollMode] or "") .. ")") or "")

@@ -504,16 +504,24 @@ function ns.SetDE(item, on)
         if not ns.CanDE(item) then return false end
         item.dePrev = item.status
         item.status, item.de, item.rollMode = "de", true, nil
+        item.deBag = ns.BagCount(item.itemID)     -- 지금 내 가방에 있는 개수 (내가 부쉈는지 알아내는 데 쓴다)
         ns.Log(session, "dice", item.id, "뽀각 처리 - 부숴서 나온 재료를 주사위로 분배")
     elseif item.status == "de" and not item.deDone then
         item.status = item.dePrev or "unsold"
-        item.de, item.deGiven, item.dePrev = nil, nil, nil
+        item.de, item.deGiven, item.dePrev, item.deBag = nil, nil, nil, nil
         ns.Log(session, "dice", item.id, "뽀각 처리 취소")
     else
         return false
     end
     ns.Refresh()
     return true
+end
+
+function ns.BagCount(itemID)
+    local get = (C_Item and C_Item.GetItemCount) or GetItemCount
+    if not itemID or not get then return nil end
+    local ok, n = pcall(get, itemID)
+    return ok and tonumber(n) or nil
 end
 
 -- 아직 부수지 않은 뽀각 대상
@@ -550,21 +558,39 @@ end
 function ns.OnMaterialLoot(session, link, looter, count)
     local pending = ns.PendingDE(session)
     if #pending == 0 or not ns.IsEnchantMat(link) then return false end
-    local src
-    for _, it in ipairs(pending) do
-        if it.deGiven == looter then src = it break end
-    end
-    if not src then
+    -- 어느 아이템을 부순 것인지: 획득 문구에는 원래 아이템이 나오지 않는다.
+    -- 내가 부쉈으면 가방에서 사라진 아이템으로 정확히 안다. 다른 사람이 부쉈으면 알 수 없어 넘긴 순서대로 짝짓는다.
+    local src, sure = nil, false
+    if looter == ns.Me() then
         for _, it in ipairs(pending) do
-            if not it.deGiven then src = it break end
+            local now = ns.BagCount(it.itemID)
+            if not it.deGiven and it.deBag and it.deBag > 0 and now and now < it.deBag then src, sure = it, true break end
         end
     end
+    local mine = {}
+    for _, it in ipairs(pending) do
+        if it.deGiven == looter then mine[#mine + 1] = it end
+    end
+    if not src and #mine > 0 then src, sure = mine[1], #mine == 1 end
+    if not src then
+        local free = {}
+        for _, it in ipairs(pending) do
+            if not it.deGiven then free[#free + 1] = it end
+        end
+        if #free > 0 then src, sure = free[1], #free == 1 end
+    end
     if not src then return false end       -- 대기 중인 것은 모두 다른 담당자에게 넘긴 아이템
+    if sure then
+        for _, it in ipairs(pending) do    -- 같은 아이템을 여러 개 들고 있을 때 다음 판별을 위해 개수를 맞춰 둔다
+            if it ~= src and it.itemID == src.itemID and it.deBag then it.deBag = ns.BagCount(it.itemID) or it.deBag end
+        end
+    end
+    src.deGuess = (not sure) or nil
     count = count or 1
     local id = tonumber(link:match("item:(%d+)"))
     local label = link .. (count > 1 and ("x" .. count) or "")
     src.deDone, src.deBy, src.deOut, src.tDE = true, looter, label, time()
-    ns.Log(session, "dice", src.id, ("뽀각 완료 (%s): %s"):format(looter, label))
+    ns.Log(session, "dice", src.id, ("뽀각 완료 (%s): %s%s"):format(looter, label, sure and "" or " - 어느 아이템에서 나왔는지는 순서로 추정"))
     local mat
     for _, it in ipairs(session.items) do
         if it.mat and it.status == "dice" and it.itemID == id and it.looter == looter and not it.winner and not it.delivered and not ns.InRoll(it) then
@@ -577,7 +603,7 @@ function ns.OnMaterialLoot(session, link, looter, count)
         ns.Log(session, "dice", mat.id, ("뽀각 재료 추가: %s (합계 %d개, 보유 %s)"):format(label, mat.count, looter))
     else
         mat = ns.AddItem(session, link, looter, count, "뽀각", true)
-        mat.status, mat.mat = "dice", true
+        mat.status, mat.mat, mat.auc = "dice", true, false     -- 재료는 주사위 탭에서만 다룬다
         ns.Log(session, "dice", mat.id, ("뽀각 재료를 주사위 대상에 등록 (보유 %s)"):format(looter))
     end
     ns.Refresh()
@@ -869,6 +895,7 @@ ns.On("ADDON_LOADED", function(name)
             if it.status == "bidding" then it.status = "wait" end
             -- 이전 판에서는 뽀각 아이템 자체를 주사위 대상으로 두었다. 이제는 재료를 굴리므로 뽀각 대기로 옮긴다.
             if it.status == "dice" and it.de and not it.mat and not it.winner then it.status, it.rollMode = "de", nil end
+            if it.mat then it.auc = false end   -- 재료는 주사위 탭에서만 다룬다
         end
     end
     ns.db, ns.cfg = db, db.cfg
@@ -912,7 +939,7 @@ SlashCmdList["RAIDGOLDAUCTION"] = function(msg)
             local count = tonumber(tail:match("^%s*[xX*]?%s*(%d+)")) or 1
             count = math.max(1, math.min(9999, count))
             local it = ns.AddItem(session, link, ns.Me(), count, nil, true)
-            it.status = "dice"
+            it.status, it.auc = "dice", false                    -- 경매 목록에는 올리지 않는다
             ns.Log(session, "dice", it.id, "주사위 대상으로 직접 추가")
             n = n + 1
         end

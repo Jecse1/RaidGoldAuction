@@ -393,11 +393,28 @@ do
     ok("던전 밖의 일반 획득은 기록하지 않음", #live.items == nBefore)
     FIRE("CHAT_MSG_LOOT", "영희|1이;가; 아이템을 획득했습니다: " .. shard .. ".", "", "", "", "영희")
     local mat = live.items[#live.items]
-    ok("다른 공대원이 뽀각: 재료가 주사위 대상으로 등록", #live.items == nBefore + 1 and mat.mat == true and mat.status == "dice" and mat.looter == "영희" and c.deDone == true and c.deBy == "영희" and d.deDone == nil)
+    ok("다른 공대원이 뽀각: 재료가 주사위 대상으로 등록 (경매 목록에는 안 올림)", #live.items == nBefore + 1 and mat.mat == true and mat.auc == false and mat.status == "dice" and mat.looter == "영희" and c.deDone == true and c.deBy == "영희" and d.deDone == nil)
+    ok("대기 2건 중 어느 것인지 모르면 순서 추정으로 표시", c.deGuess == true)
     FIRE("CHAT_MSG_LOOT", "영희|1이;가; 아이템을 획득했습니다: " .. shard .. "x2.", "", "", "", "영희")
-    ok("같은 재료는 한 줄로 합침 (1 + 2 = 3개), 두 번째 뽀각도 완료", #live.items == nBefore + 1 and mat.count == 3 and d.deDone == true)
+    ok("같은 재료는 한 줄로 합침 (1 + 2 = 3개), 두 번째 뽀각도 완료 (남은 1건이라 확정)", #live.items == nBefore + 1 and mat.count == 3 and d.deDone == true and d.deGuess == nil)
     FIRE("CHAT_MSG_LOOT", "영희|1이;가; 아이템을 획득했습니다: " .. shard .. ".", "", "", "", "영희")
     ok("뽀각 대기가 없으면 재료 획득을 올리지 않음", #live.items == nBefore + 1 and mat.count == 3)
+    -- 내가 직접 부술 때: 가방에서 사라진 아이템으로 원래 아이템을 정확히 짝짓는다 (등록 순서와 반대로 부숨)
+    local BAG = { [9005] = 1, [9006] = 1, [9007] = 1 }
+    C_Item = { GetItemCount = function(id) return BAG[id] or 0 end }
+    local e1 = ns.AddItem(live, L(9005, "뽀각A"), "공대장", 1)
+    local e2 = ns.AddItem(live, L(9006, "뽀각B"), "공대장", 1)
+    local e3 = ns.AddItem(live, L(9007, "뽀각C"), "공대장", 1)
+    ns.SetDE(e1, true) ns.SetDE(e2, true) ns.SetDE(e3, true)
+    local dust = "|cffffffff|Hitem:16204::::::::60:::::|h[환영 가루]|h|r"
+    BAG[9007] = 0 FIRE("CHAT_MSG_LOOT", "아이템을 획득했습니다: " .. dust .. "x3.", "", "", "", "공대장")
+    ok("내가 뽀각: 마지막에 등록한 C를 부수면 C가 완료 (추정 아님)", e3.deDone == true and e3.deGuess == nil and e1.deDone == nil and e2.deDone == nil and e3.deOut:find("환영 가루]|h|rx3", 1, true) ~= nil)
+    BAG[9005] = 0 FIRE("CHAT_MSG_LOOT", "아이템을 획득했습니다: " .. shard .. ".", "", "", "", "공대장")
+    ok("내가 뽀각: 다음에 A를 부수면 A가 완료, B는 대기", e1.deDone == true and e1.deGuess == nil and e2.deDone == nil)
+    ns.SetDE(e2, false)
+    C_Item = nil
+    for _, it in ipairs(live.items) do if it.mat and it.looter == "공대장" then it.status = "removed" end end
+    e1.status, e2.status, e3.status = "removed", "removed", "removed"
     IN_INSTANCE = nil
     ns.UI.sel = c.id draw("auction")
     ok("뽀각 완료 표시: 누가 부숴 무엇이 나왔는지", ns.UI.auc.bidder.text:find("뽀각 → [눈부신 큰 결정]", 1, true) ~= nil)
