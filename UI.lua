@@ -1090,7 +1090,13 @@ end
 local function buildDice(page)
     local p = panel(page, "주사위 대상", 12, 300, 500)
     UI.dicePool = p
-    p.list = list(p, 276, 420, 30, function(r)
+    p.add = button(p, "아이템 추가", 276, 26)
+    p.add:SetPoint("BOTTOMLEFT", 12, 12)
+    p.add:SetScript("OnClick", function()
+        ns.Print("채팅 입력창에 /rga dice 가 입력됩니다. 뒤에 아이템을 Shift+클릭으로 넣고 Enter를 누르세요. (여러 개 가능)")
+        if ChatFrame_OpenChat then ChatFrame_OpenChat("/rga dice ") end
+    end)
+    p.list = list(p, 276, 390, 30, function(r)
         itemRow(r, 132)
         r.low = button(r, "로우", 42, 20)
         r.low:SetPoint("RIGHT", -6, 0)
@@ -1106,7 +1112,7 @@ local function buildDice(page)
     p.empty:SetPoint("TOPLEFT", 20, -150)
     p.empty:SetWidth(260)
     p.empty:SetWordWrap(true)
-    p.empty:SetText("주사위로 나눌 아이템이 없습니다.\n\n유찰된 아이템과, 경매 탭에서 [주사위] 또는 [뽀각]으로 넘긴 아이템이 여기에 나옵니다.")
+    p.empty:SetText("주사위로 나눌 아이템이 없습니다.\n\n유찰된 아이템과, 경매 탭에서 [주사위] 또는 [뽀각]으로 넘긴 아이템이 여기에 나옵니다.\n\n빠진 아이템은 아래 [아이템 추가]로 넣으세요.")
 
     UI.pileHigh = buildPile(page, "high", -48)
     UI.pileLow = buildPile(page, "low", -302)
@@ -1475,6 +1481,7 @@ local function buildSettings(page)
         "명령어",
         "/rga  또는  /공대경매     창 열기 / 닫기",
         "/rga add [아이템]        전리품 목록에 수동 추가 (Shift+클릭으로 입력)",
+        "/rga dice [아이템]       주사위 대상에 바로 추가",
         "/rga new                  새 레이드 기록 시작",
         "/rga rules                경매 룰 고지",
         "/rga demo                 화면 확인용 더미 레이드 만들기",

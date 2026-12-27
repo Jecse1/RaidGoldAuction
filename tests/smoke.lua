@@ -415,6 +415,13 @@ do
     ok("당첨자에게 전달 기록", a.delivered and b.delivered)
     draw("auction") draw("log") draw("dice")
     ns.SetRollMode(c, nil)
+    local before = #ns.DicePool(live)
+    SlashCmdList.RAIDGOLDAUCTION("dice " .. L(9010, "누락템") .. " " .. green)
+    draw("dice")
+    local last = live.items[#live.items]
+    ok("주사위 탭 아이템 추가: 등급과 무관하게 2건이 주사위 대상으로", #ns.DicePool(live) == before + 2 and last.status == "dice" and last.q == 2)
+    ns.UI.dicePool.add.scripts.OnClick()
+    last.status, live.items[#live.items - 1].status = "removed", "removed"
 end
 
 -- 다음 주(귀속 번호 변경) -> 새 레이드

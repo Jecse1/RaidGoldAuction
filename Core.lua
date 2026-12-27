@@ -779,6 +779,18 @@ SlashCmdList["RAIDGOLDAUCTION"] = function(msg)
             n = n + 1
         end
         if n == 0 then ns.Print("사용법: /rga add 뒤에 아이템을 Shift+클릭으로 넣으세요.") end
+    elseif cmd == "dice" or cmd == "주사위" then
+        -- 주사위 대상에 바로 추가 (누락된 아이템, 뽀각 재료 등). 경매 대상에는 올리지 않는다.
+        local session = ns.Live() or ns.NewSessionHere()
+        local n = 0
+        for link in rest:gmatch("(|c.-|Hitem:.-|h%[.-%]|h|r)") do
+            local it = ns.AddItem(session, link, ns.Me(), 1, nil, true)
+            it.status = "dice"
+            ns.Log(session, "dice", it.id, "주사위 대상으로 직접 추가")
+            n = n + 1
+        end
+        if n == 0 then ns.Print("사용법: /rga dice 뒤에 아이템을 Shift+클릭으로 넣으세요.") end
+        ns.Refresh()
     elseif cmd == "rules" or cmd == "룰" then
         ns.AnnounceRules()
     elseif cmd == "demo" then
