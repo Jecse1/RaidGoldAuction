@@ -533,6 +533,23 @@ function ns.RollGroup(session, mode)
     return list
 end
 
+-- 어떤 아이템이 하이이고 어떤 아이템이 로우인지 공격대 채팅으로 알린다.
+function ns.AnnounceDice()
+    local session = ns.Live()
+    if not session then return false end
+    local lines = {}
+    for _, mode in ipairs({ "high", "low" }) do
+        local links = {}
+        for i, it in ipairs(ns.RollGroup(session, mode)) do links[i] = (it.link or it.name or "?") .. (it.de and "(뽀각)" or "") end
+        for _, line in ipairs(ns.Roll.LinkLines(links, "[주사위] " .. ns.Roll.MODE_NAME[mode] .. " : ")) do
+            if #links > 0 then lines[#lines + 1] = line end
+        end
+    end
+    if #lines == 0 then ns.Print("하이 또는 로우 칸에 넣은 아이템이 없습니다.") return false end
+    ns.SayLines(lines, "raid")
+    return true
+end
+
 -- 주사위 결과만 취소한다(다시 굴릴 수 있게). 이미 건넨 아이템은 취소할 수 없다.
 function ns.ClearRoll(item)
     local session = ns.View()

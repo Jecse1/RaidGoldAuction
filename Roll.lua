@@ -108,7 +108,7 @@ function R:Start(now)
     self.phase, self.t0, self.deadline = "open", now, now + self.time
     self.say(("%s %s 사람이 %s가져갑니다. 지금부터 %d초 안에 /주사위 100 을 한 번만 굴리세요. 같은 숫자는 모두 탈락."):format(
         self:Label(), self.mode == "low" and "가장 낮은" or "가장 높은", #self.links > 1 and ("아래 " .. #self.links .. "개를 모두 ") or "", self.time), "warn")
-    for _, line in ipairs(R.LinkLines(self.links, "")) do self.say(line, "raid") end
+    for _, line in ipairs(R.LinkLines(self.links, R.MODE_NAME[self.mode] .. " : ")) do self.say(line, "raid") end
     self.log("roll", ("주사위 시작 (%s, %d초, 아이템 %d개)"):format(R.MODE_NAME[self.mode], self.time, #self.links))
     self.onChange()
 end
@@ -177,6 +177,7 @@ function R:Finish()
     if winner then
         self.say(("%s 당첨: %s (%d)%s%s"):format(self:Label(), winner.name, winner.n,
             #self.links > 1 and (" - 아이템 " .. #self.links .. "개") or "", tail), "warn")
+        for _, line in ipairs(R.LinkLines(self.links, ("%s 당첨 %s : "):format(R.MODE_NAME[self.mode], winner.name))) do self.say(line, "raid") end
         self.log("roll", ("당첨: %s (%d)%s"):format(winner.name, winner.n, tail))
         self.onEnd("won", winner, ties)
     else

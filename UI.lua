@@ -1090,8 +1090,11 @@ end
 local function buildDice(page)
     local p = panel(page, "주사위 대상", 12, 300, 500)
     UI.dicePool = p
-    p.add = button(p, "아이템 추가", 276, 26)
+    p.add = button(p, "아이템 추가", 136, 26)
     p.add:SetPoint("BOTTOMLEFT", 12, 12)
+    p.say = button(p, "하이 · 로우 고지", 136, 26)
+    p.say:SetPoint("LEFT", p.add, "RIGHT", 4, 0)
+    p.say:SetScript("OnClick", function() ns.AnnounceDice() end)
     p.add:SetScript("OnClick", function()
         ns.Print("채팅 입력창에 /rga dice 가 입력됩니다. 뒤에 아이템을 Shift+클릭으로 넣고 Enter를 누르세요. (여러 개 가능)")
         if ChatFrame_OpenChat then ChatFrame_OpenChat("/rga dice ") end

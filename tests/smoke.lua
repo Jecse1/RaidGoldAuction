@@ -387,15 +387,18 @@ do
     ns.SetRollMode(a, "high") ns.SetRollMode(b, "high") ns.SetRollMode(c, "low") draw("dice")
     ok("하이 2개, 로우 1개 지정 (유찰 -> 주사위)", #ns.UI.pileHigh.list.data == 2 and #ns.UI.pileLow.list.data == 1 and a.status == "dice")
     sent = {}
+    ns.UI.dicePool.say.scripts.OnClick() advance(1)
+    ok("하이 · 로우 고지", #sent == 2 and sent[1]:find("[주사위] 하이 : ", 1, true) and sent[1]:find("유찰방패", 1, true) and sent[2]:find("[주사위] 로우 : ", 1, true) and sent[2]:find("유찰활]|h|r(뽀각)", 1, true) ~= nil)
+    sent = {}
     ns.UI.pileHigh.go.scripts.OnClick() advance(0.3) draw("dice")
-    ok("하이 시작 공지 + 링크", ns.roll ~= nil and sent[1]:find("[주사위 하이]", 1, true) and sent[1]:find("2개를 모두", 1, true) and sent[#sent]:find("유찰검", 1, true) ~= nil)
+    ok("하이 시작 공지 + 링크", ns.roll ~= nil and sent[1]:find("[주사위 하이]", 1, true) and sent[1]:find("2개를 모두", 1, true) and sent[#sent]:find("하이 : ", 1, true) and sent[#sent]:find("유찰검", 1, true) ~= nil)
     ok("진행 중에는 다른 주사위/경매 시작 불가", ns.StartRoll("low") == false and ns.UI.pileHigh.go.label.text == "즉시 마감")
     roll("철수", 90) roll("영희", 90) roll("민수", 55) roll("공대장", 30) roll("민수", 100) roll("지나가던사람", 99) roll("영희", 5, 10)
     draw("dice")
     ok("주사위 접수: 공대원 4명만, 재굴림 무시", #ns.roll.rolls == 4 and ns.roll.seen["민수"] == 55)
     advance(15.5) draw("dice")
     ok("하이 결과: 90 동수 탈락, 민수(55)가 2개 모두 당첨", ns.roll == nil and a.winner == "민수" and b.winner == "민수" and a.rollN == 55)
-    ok("결과 공지", sent[#sent]:find("당첨: 민수 (55)", 1, true) and sent[#sent]:find("동수 탈락: 90(철수, 영희)", 1, true) ~= nil)
+    ok("결과 공지", sent[#sent - 1]:find("당첨: 민수 (55)", 1, true) and sent[#sent - 1]:find("동수 탈락: 90(철수, 영희)", 1, true) and sent[#sent]:find("하이 당첨 민수 : ", 1, true) and sent[#sent]:find("유찰방패", 1, true) ~= nil)
     ok("당첨 내역 표시", #ns.UI.diceBoard.done.data >= 2 and #ns.UI.pileHigh.list.data == 0)
     -- 로우: 뽀각 아이템, 즉시 마감
     ns.UI.pileLow.go.scripts.OnClick() advance(0.3)
