@@ -560,38 +560,52 @@ function ns.ClearRoll(item)
     return true
 end
 
-function ns.StartRoll(mode)
+-- 하이 칸과 로우 칸을 한 번의 주사위로 함께 굴린다. (한쪽 칸만 채워져 있으면 그쪽만)
+function ns.StartRoll()
     local session = ns.Live()
     if not session then ns.Print("현재 기록 중인 레이드가 없습니다.") return false end
     if ns.roll then ns.Print("이미 진행 중인 주사위가 있습니다.") return false end
     if ns.auction then ns.Print("경매가 끝난 뒤에 주사위를 시작하세요.") return false end
-    local group = ns.RollGroup(session, mode)
-    if #group == 0 then return false end
-    local links = {}
-    for i, it in ipairs(group) do links[i] = (it.link or it.name or "?") .. (it.de and "(뽀각)" or "") end
+    local groups, piles, all = {}, {}, {}
+    for _, mode in ipairs({ "high", "low" }) do
+        groups[mode] = ns.RollGroup(session, mode)
+        piles[mode] = {}
+        for i, it in ipairs(groups[mode]) do
+            piles[mode][i] = (it.link or it.name or "?") .. (it.de and "(뽀각)" or "")
+            all[#all + 1] = it
+        end
+    end
+    if #all == 0 then return false end
     local members
     if IsInGroup() then
         members = {}
         for _, m in ipairs(ns.Roster()) do members[m.name] = true end
     end
-    local first = group[1]
-    ns.rollItems = group
+    local first = all[1]
+    ns.rollItems = all
     ns.roll = ns.Roll.New({
-        mode = mode, links = links, time = ns.cfg.rollTime,
+        piles = piles, time = ns.cfg.rollTime,
         isMember = members and function(name) return members[name] == true end or nil,
         say = ns.Say,
         log = function(kind, text) ns.Log(session, kind, first.id, text) end,
         onChange = function() ns.Refresh() end,
-        onEnd = function(result, winner)
+        onEnd = function(result, winners)
+            local names = {}
             if result == "won" then
-                for i, it in ipairs(group) do
-                    it.winner, it.rollN, it.tRolled = winner.name, winner.n, time()
-                    if i > 1 then
-                        ns.Log(session, "roll", it.id, ("묶음 주사위 당첨: %s (%d)"):format(winner.name, winner.n))
+                for _, mode in ipairs({ "high", "low" }) do
+                    local w = winners[mode]
+                    if w then
+                        names[mode] = w.name
+                        for _, it in ipairs(groups[mode]) do
+                            it.winner, it.rollN, it.tRolled = w.name, w.n, time()
+                            if it ~= first then
+                                ns.Log(session, "roll", it.id, ("%s 주사위 당첨: %s (%d)"):format(ns.Roll.MODE_NAME[mode], w.name, w.n))
+                            end
+                        end
                     end
                 end
             end
-            ns.lastRoll = { mode = mode, board = ns.roll:Board(), result = result, winner = winner and winner.name or nil, session = session.id }
+            ns.lastRoll = { board = ns.roll:Board(), result = result, winners = names, session = session.id }
             ns.roll, ns.rollItems = nil, nil
             if ns.rollTicker then ns.rollTicker:Cancel() ns.rollTicker = nil end
             ns.Refresh()

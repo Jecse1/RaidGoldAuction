@@ -1061,7 +1061,7 @@ local function buildPile(page, mode, y)
     local p = panel(page, label .. (mode == "high" and " · 가장 높은 사람" or " · 가장 낮은 사람"), 320, 312, 246)
     p:ClearAllPoints()
     p:SetPoint("TOPLEFT", 320, y)
-    p.list = list(p, 288, 150, 30, function(r)
+    p.list = list(p, 288, 180, 30, function(r)
         itemRow(r, 190)
         r.out = button(r, "빼기", 44, 20)
         r.out:SetPoint("RIGHT", -6, 0)
@@ -1075,15 +1075,7 @@ local function buildPile(page, mode, y)
     p.empty:SetPoint("TOPLEFT", 20, -96)
     p.empty:SetWidth(272)
     p.empty:SetWordWrap(true)
-    p.empty:SetText(("왼쪽 목록에서 [%s]를 눌러 아이템을 넣으세요.\n여러 개를 넣으면 한 번 굴려 당첨자가 모두 가져갑니다."):format(label))
-    p.go = button(p, "", 190, 30, "primary")
-    p.go:SetPoint("BOTTOMLEFT", 12, 12)
-    p.stop = button(p, "취소", 95, 30, "danger")
-    p.stop:SetPoint("LEFT", p.go, "RIGHT", 3, 0)
-    p.go:SetScript("OnClick", function()
-        if ns.roll and ns.roll.mode == mode then ns.roll:ForceEnd() else commitEdits() ns.StartRoll(mode) end
-    end)
-    p.stop:SetScript("OnClick", function() if ns.roll and ns.roll.mode == mode then ns.roll:Cancel() end end)
+    p.empty:SetText(("왼쪽 목록에서 [%s]를 눌러 아이템을 넣으세요.\n여러 개를 넣으면 %s 사람이 모두 가져갑니다."):format(label, mode == "high" and "가장 높은" or "가장 낮은"))
     return p
 end
 
@@ -1122,11 +1114,19 @@ local function buildDice(page)
 
     local q = panel(page, "진행 · 결과", 640, 308, 500)
     UI.diceBoard = q
-    q.state = fs(q, 13, C.text)
-    q.state:SetPoint("TOPLEFT", 14, -48)
+    q.go = button(q, "", 188, 30, "primary")
+    q.go:SetPoint("TOPLEFT", 12, -46)
+    q.stop = button(q, "취소", 93, 30, "danger")
+    q.stop:SetPoint("LEFT", q.go, "RIGHT", 3, 0)
+    q.go:SetScript("OnClick", function()
+        if ns.roll then ns.roll:ForceEnd() else commitEdits() ns.StartRoll() end
+    end)
+    q.stop:SetScript("OnClick", function() if ns.roll then ns.roll:Cancel() end end)
+    q.state = fs(q, 12, C.text)
+    q.state:SetPoint("TOPLEFT", 14, -86)
     q.state:SetWidth(280)
     q.state:SetWordWrap(true)
-    q.board = list(q, 284, 198, 22, function(r)
+    q.board = list(q, 284, 176, 22, function(r)
         r.no = fs(r, 11, C.dim)
         r.no:SetPoint("LEFT", 8, 0)
         r.who = fs(r, 12)
@@ -1139,12 +1139,12 @@ local function buildDice(page)
         r.no:SetText(tostring(i))
         r.who:SetText(cname(b.name))
         r.n:SetText(tostring(b.n))
-        r.mark:SetText(b.tied and "동수 탈락" or (b.win and "1등" or ""))
+        r.mark:SetText(b.tied and "동수 탈락" or (b.win and (b.win .. " 당첨") or ""))
         color(r.mark, b.tied and C.red or C.gold)
         color(r.n, b.tied and C.dim or (b.win and C.gold or C.text))
         r:SetSel(b.win and true or false, false)
     end)
-    q.board:SetPoint("TOPLEFT", 12, -90)
+    q.board:SetPoint("TOPLEFT", 12, -122)
     q.doneTitle = fs(q, 11, C.dim)
     q.doneTitle:SetPoint("TOPLEFT", 14, -300)
     q.done = list(q, 284, 168, 28, function(r)
@@ -1183,27 +1183,29 @@ local function refreshDice()
     local r = ns.roll
     for mode, p in pairs({ high = UI.pileHigh, low = UI.pileLow }) do
         local data = (mode == "high") and hi or lo
-        local mine = r and r.mode == mode
-        if mine then data = ns.rollItems or data end
         p.list:SetData(data)
         p.empty:SetShown(#data == 0)
         p.note:SetText(("%d개"):format(#data))
-        p.go.label:SetText(mine and "즉시 마감" or (ns.Roll.MODE_NAME[mode] .. " 굴리기 시작"))
-        p.go:SetKind(mine and nil or "primary")
-        p.go:SetOn(mine or (live and not r and not ns.auction and #data > 0))
-        p.stop:SetShown(mine and true or false)
     end
     local q = UI.diceBoard
+    q.go.label:SetText(r and "즉시 마감" or ((#hi > 0 and #lo > 0) and "하이 · 로우 함께 굴리기" or (#lo > 0 and "로우 굴리기 시작" or "하이 굴리기 시작")))
+    q.go:SetKind(r and nil or "primary")
+    q.go:SetOn(r ~= nil or (live and not ns.auction and (#hi + #lo) > 0))
+    q.stop:SetShown(r ~= nil)
     local board = {}
     if r then
         board = r:Board()
     elseif ns.lastRoll and s and ns.lastRoll.session == s.id then
         board = ns.lastRoll.board
-        local lr = ns.lastRoll
-        q.state:SetText(lr.result == "won" and (("%s 결과 · 당첨 %s"):format(ns.Roll.MODE_NAME[lr.mode], cname(lr.winner)))
-            or (lr.result == "none" and (ns.Roll.MODE_NAME[lr.mode] .. " 결과 · 당첨자 없음 (다시 굴리세요)") or "주사위가 취소되었습니다."))
+        local lr, parts = ns.lastRoll, {}
+        for _, mode in ipairs({ "high", "low" }) do
+            if lr.winners[mode] then parts[#parts + 1] = ns.Roll.MODE_NAME[mode] .. " " .. cname(lr.winners[mode]) end
+        end
+        q.state:SetText(lr.result == "won" and ("결과 · " .. table.concat(parts, " / "))
+            or (lr.result == "none" and "결과 · 당첨자 없음 (다시 굴리세요)" or "주사위가 취소되었습니다."))
     else
-        q.state:SetText(live and "하이 또는 로우 칸에 아이템을 넣고 굴리기를 시작하세요." or "지난 레이드입니다. (보기 전용)")
+        q.state:SetText(live and "하이 · 로우 칸에 아이템을 넣고 굴리기를 시작하세요.\n한 번 굴려 가장 높은 사람이 하이, 가장 낮은 사람이 로우를 가져갑니다."
+            or "지난 레이드입니다. (보기 전용)")
     end
     q.board:SetData(board)
     q.note:SetText(r and ("참여 %d명"):format(#board) or "")
@@ -1214,8 +1216,8 @@ end
 local function updateRollClock()
     local r = ns.roll
     if not r or not UI.diceBoard or (UI.page or "auction") ~= "dice" then return end
-    UI.diceBoard.state:SetText(("%s 진행 중 · 남은 시간 %d초\n공대원이 /주사위 100 을 굴리면 아래에 쌓입니다."):format(
-        ns.Roll.MODE_NAME[r.mode], math.ceil(r:Remaining(GetTime()))))
+    UI.diceBoard.state:SetText(("진행 중 · 남은 시간 %d초\n공대원이 /주사위 100 을 굴리면 아래에 쌓입니다."):format(
+        math.ceil(r:Remaining(GetTime()))))
 end
 
 -- ---------------------------------------------------------------- 로그

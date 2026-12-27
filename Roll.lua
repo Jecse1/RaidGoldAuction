@@ -67,12 +67,19 @@ function R.Judge(rolls, mode)
     return winner, ties
 end
 
--- opts: mode("high"|"low"), links(아이템 링크 목록), time(제한 시간), warn(마감 예고 시점, 남은 초),
---       isMember(name) -> bool (없으면 모두 인정), say, log, onEnd(result, winner, ties), onChange
+-- 하이와 로우를 한 번의 주사위로 함께 정한다: 가장 높은 사람이 하이 칸, 가장 낮은 사람이 로우 칸을 가져간다.
+-- opts: piles = { high = { 링크... }, low = { 링크... } } (한쪽만 있어도 된다), time(제한 시간),
+--       isMember(name) -> bool (없으면 모두 인정), say, log, onEnd(result, winners, ties), onChange
 function R.New(opts)
     local self = setmetatable({}, R)
-    self.mode = opts.mode == "low" and "low" or "high"
-    self.links = opts.links or {}
+    self.piles, self.modes = {}, {}
+    for _, mode in ipairs({ "high", "low" }) do
+        local links = opts.piles and opts.piles[mode]
+        if links and #links > 0 then
+            self.piles[mode] = links
+            self.modes[#self.modes + 1] = mode
+        end
+    end
     self.time = math.max(5, tonumber(opts.time) or 15)
     self.warn = math.min(5, self.time - 1)
     self.isMember = opts.isMember
@@ -85,7 +92,7 @@ function R.New(opts)
     return self
 end
 
-function R:Label() return "[주사위 " .. R.MODE_NAME[self.mode] .. "]" end
+function R:Label() return "[주사위]" end
 
 -- 아이템 링크를 한 줄 255자 제한에 맞춰 여러 줄로 나눈다.
 function R.LinkLines(links, prefix, limit)
@@ -106,10 +113,21 @@ end
 
 function R:Start(now)
     self.phase, self.t0, self.deadline = "open", now, now + self.time
-    self.say(("%s %s 사람이 %s가져갑니다. 지금부터 %d초 안에 /주사위 100 을 한 번만 굴리세요. 같은 숫자는 모두 탈락."):format(
-        self:Label(), self.mode == "low" and "가장 낮은" or "가장 높은", #self.links > 1 and ("아래 " .. #self.links .. "개를 모두 ") or "", self.time), "warn")
-    for _, line in ipairs(R.LinkLines(self.links, R.MODE_NAME[self.mode] .. " : ")) do self.say(line, "raid") end
-    self.log("roll", ("주사위 시작 (%s, %d초, 아이템 %d개)"):format(R.MODE_NAME[self.mode], self.time, #self.links))
+    local rule
+    if #self.modes == 2 then
+        rule = "가장 높은 사람이 하이, 가장 낮은 사람이 로우 아이템을 가져갑니다."
+    elseif self.modes[1] == "low" then
+        rule = "가장 낮은 사람이 로우 아이템을 가져갑니다."
+    else
+        rule = "가장 높은 사람이 하이 아이템을 가져갑니다."
+    end
+    self.say(("%s 지금부터 %d초 안에 /주사위 100 을 한 번만 굴리세요. %s 같은 숫자는 모두 탈락."):format(self:Label(), self.time, rule), "warn")
+    local n = 0
+    for _, mode in ipairs(self.modes) do
+        n = n + #self.piles[mode]
+        for _, line in ipairs(R.LinkLines(self.piles[mode], R.MODE_NAME[mode] .. " : ")) do self.say(line, "raid") end
+    end
+    self.log("roll", ("주사위 시작 (%d초, 아이템 %d개)"):format(self.time, n))
     self.onChange()
 end
 
@@ -150,41 +168,55 @@ function R:OnRoll(name, n, lo, hi, now)
     return true
 end
 
--- 화면 표시용: 순위대로 정렬한 목록 (동수는 tied = true)
+-- 화면 표시용: 높은 숫자부터 정렬한 목록 (동수는 tied = true, 당첨은 win = "하이" / "로우" / "하이 · 로우")
 function R:Board()
     local count, list = {}, {}
     for _, r in ipairs(self.rolls) do count[r.n] = (count[r.n] or 0) + 1 end
     for i, r in ipairs(self.rolls) do list[i] = { name = r.name, n = r.n, tied = count[r.n] > 1 } end
-    local low = self.mode == "low"
     table.sort(list, function(a, b)
-        if a.n ~= b.n then if low then return a.n < b.n end return a.n > b.n end
+        if a.n ~= b.n then return a.n > b.n end
         return a.name < b.name
     end)
-    local first = true
-    for _, r in ipairs(list) do
-        if not r.tied and first then r.win = true first = false end
+    local marks = {}
+    for _, mode in ipairs(self.modes) do
+        local w = R.Judge(self.rolls, mode)
+        if w then marks[w.name] = marks[w.name] and (marks[w.name] .. " · " .. R.MODE_NAME[mode]) or R.MODE_NAME[mode] end
     end
+    for _, r in ipairs(list) do r.win = marks[r.name] end
     return list
 end
 
 function R:Finish()
     if self.phase ~= "open" then return end
     self.phase = "done"
-    local winner, ties = R.Judge(self.rolls, self.mode)
+    local winners, parts, any = {}, {}, false
+    local _, ties = R.Judge(self.rolls, "high")
+    for _, mode in ipairs(self.modes) do
+        local w = R.Judge(self.rolls, mode)
+        winners[mode] = w
+        if w then
+            any = true
+            parts[#parts + 1] = ("%s 당첨: %s (%d)"):format(R.MODE_NAME[mode], w.name, w.n)
+        end
+    end
     local tieText = {}
     for _, tie in ipairs(ties) do tieText[#tieText + 1] = ("%d(%s)"):format(tie.n, table.concat(tie.names, ", ")) end
     local tail = #tieText > 0 and (" / 동수 탈락: " .. table.concat(tieText, " ")) or ""
-    if winner then
-        self.say(("%s 당첨: %s (%d)%s%s"):format(self:Label(), winner.name, winner.n,
-            #self.links > 1 and (" - 아이템 " .. #self.links .. "개") or "", tail), "warn")
-        for _, line in ipairs(R.LinkLines(self.links, ("%s 당첨 %s : "):format(R.MODE_NAME[self.mode], winner.name))) do self.say(line, "raid") end
-        self.log("roll", ("당첨: %s (%d)%s"):format(winner.name, winner.n, tail))
-        self.onEnd("won", winner, ties)
+    if any then
+        self.say(("%s %s%s"):format(self:Label(), table.concat(parts, " / "), tail), "warn")
+        for _, mode in ipairs(self.modes) do
+            local w = winners[mode]
+            if w then
+                for _, line in ipairs(R.LinkLines(self.piles[mode], ("%s 당첨 %s : "):format(R.MODE_NAME[mode], w.name))) do self.say(line, "raid") end
+            end
+        end
+        self.log("roll", table.concat(parts, " / ") .. tail)
+        self.onEnd("won", winners, ties)
     else
         self.say(("%s 당첨자 없음 (%s)%s - 다시 굴립니다."):format(self:Label(),
             #self.rolls == 0 and "참여 없음" or "전원 동수 탈락", tail), "warn")
         self.log("roll", "당첨자 없음" .. tail)
-        self.onEnd("none", nil, ties)
+        self.onEnd("none", winners, ties)
     end
 end
 
