@@ -1314,6 +1314,13 @@ local function buildDE(page)
     UI.deTotal = q
     q.list = list(q, 364, 384, 32, function(r)
         itemRow(r, 150)
+        r:SetScript("OnEnter", function(self)
+            if self.data and self.data.link then
+                GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+                pcall(GameTooltip.SetHyperlink, GameTooltip, self.data.link)
+                GameTooltip:Show()
+            end
+        end)
         r.n = fs(r, 13, C.gold, "RIGHT")
         r.n:SetPoint("RIGHT", -118, 0)
         r.state = fs(r, 11, C.dim, "RIGHT")
@@ -1338,8 +1345,14 @@ local function buildDE(page)
     q.empty:SetWidth(330)
     q.empty:SetWordWrap(true)
     q.empty:SetText("기록된 재료가 없습니다.\n\n부숴서 나온 재료는 주사위 탭에서 나눕니다.")
-    q.say = button(q, "산출물 고지", 364, 28)
-    q.say:SetPoint("BOTTOMLEFT", 12, 12)
+    q.add = button(q, "산출물 추가", 180, 28)
+    q.add:SetPoint("BOTTOMLEFT", 12, 12)
+    q.add:SetScript("OnClick", function()
+        ns.Print("채팅 입력창에 /rga mat 가 입력됩니다. 뒤에 재료를 Shift+클릭으로 넣고 Enter를 누르세요. 링크 뒤에 숫자를 쓰면 개수입니다. 예: [눈부신 큰 결정] 2")
+        if ChatFrame_OpenChat then ChatFrame_OpenChat("/rga mat ") end
+    end)
+    q.say = button(q, "산출물 고지", 180, 28)
+    q.say:SetPoint("LEFT", q.add, "RIGHT", 4, 0)
     q.say:SetScript("OnClick", function() ns.AnnounceDE() end)
 end
 
@@ -1643,6 +1656,7 @@ local function buildSettings(page)
         "/rga  또는  /공대경매     창 열기 / 닫기",
         "/rga add [아이템]        전리품 목록에 수동 추가 (Shift+클릭으로 입력)",
         "/rga dice [아이템]       주사위 대상에 바로 추가",
+        "/rga mat [재료] 개수     뽀각 산출물에 바로 추가",
         "/rga new                  새 레이드 기록 시작",
         "/rga rules                경매 룰 고지",
         "/rga demo                 화면 확인용 더미 레이드 만들기",

@@ -1041,6 +1041,30 @@ SlashCmdList["RAIDGOLDAUCTION"] = function(msg)
         end
         if n == 0 then ns.Print("사용법: /rga dice 뒤에 아이템을 Shift+클릭으로 넣으세요. 링크 뒤에 숫자를 쓰면 개수입니다.") end
         ns.Refresh()
+    elseif cmd == "mat" or cmd == "재료" then
+        -- 뽀각 산출물을 직접 추가:  /rga mat [눈부신 큰 결정] 2 [환영 가루]x5
+        local session = ns.Live() or ns.NewSessionHere()
+        local n, me = 0, ns.Me()
+        for link, tail in (rest .. "|c"):gmatch("(|c.-|Hitem:.-|h%[.-%]|h|r)(.-)%f[|]") do
+            local count = tonumber(tail:match("^%s*[xX*]?%s*(%d+)")) or 1
+            count = math.max(1, math.min(9999, count))
+            local id = tonumber(link:match("item:(%d+)"))
+            local row
+            for _, it in ipairs(session.items) do
+                if it.mat and it.status == "dice" and it.itemID == id and it.looter == me and not it.winner and not it.delivered and not ns.InRoll(it) then row = it break end
+            end
+            if row then
+                row.count = (row.count or 1) + count
+                ns.Log(session, "dice", row.id, ("뽀각 산출물 직접 추가: %d개 (합계 %d개)"):format(count, row.count))
+            else
+                row = ns.AddItem(session, link, me, count, "뽀각", true)
+                row.status, row.mat, row.auc = "dice", true, false
+                ns.Log(session, "dice", row.id, "뽀각 산출물로 직접 추가")
+            end
+            n = n + 1
+        end
+        if n == 0 then ns.Print("사용법: /rga mat 뒤에 재료를 Shift+클릭으로 넣으세요. 링크 뒤에 숫자를 쓰면 개수입니다.") end
+        ns.Refresh()
     elseif cmd == "rules" or cmd == "룰" then
         ns.AnnounceRules()
     elseif cmd == "demo" then

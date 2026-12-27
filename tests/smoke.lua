@@ -433,6 +433,12 @@ do
     tot = {}
     for _, t in ipairs(ns.DETotals(live)) do tot[t.name] = t.count end
     ok("이미 기록된 재료를 건네받으면 중복 없이 보유자만 변경", tot["눈부신 큰 결정"] == 4 and mat.looter == "공대장")
+    SlashCmdList.RAIDGOLDAUCTION("mat " .. dust .. " 2 " .. L(9400, "마력의 결정체") .. "x1")
+    tot = {}
+    for _, t in ipairs(ns.DETotals(live)) do tot[t.name] = t.count end
+    ok("산출물 직접 추가: 같은 재료는 합산(가루 7 + 2 = 9), 새 재료는 새 줄", tot["환영 가루"] == 9 and tot["마력의 결정체"] == 1)
+    ns.UI.deTotal.add.scripts.OnClick()
+    live.items[#live.items].status = "removed"
     mat.looter = "영희"
     local e4 = ns.AddItem(live, L(9008, "뽀각D"), "공대장", 1) ns.SetDE(e4, true)
     draw("de") ns.UI.deList.list.rows[1].fin.scripts.OnClick() draw("de")
