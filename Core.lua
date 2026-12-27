@@ -1,0 +1,665 @@
+-- 저장 데이터, 레이드(세션) 관리, 채팅 송수신, 경매 실행
+local ADDON, ns = ...
+local Ledger = ns.Ledger
+
+ns.defaults = {
+    start = 50,          -- 시작가(골드)
+    inc = 10,            -- 최소 인상폭(골드)
+    step = 10,           -- 인정하는 금액 단위(골드). 10 또는 5만 가능 (1골 단위는 받지 않는다)
+    roundDown = false,   -- 단위에 안 맞는 금액을 내림해서 인정 (꺼짐: 무효)
+    pre = 5,             -- 시작 예고 시간(초)
+    wait = 5,            -- 최고가 후 대기 시간(초)
+    count = 5,           -- 종료 카운트(초)
+    nobid = 20,          -- 무입찰 유찰 시간(초)
+    autoNext = false,    -- 낙찰 후 다음 아이템 자동 진행
+    announceBids = true, -- 유효 입찰마다 최고가 알림
+    raidWarning = true,  -- 주요 공지를 공격대 경보(화면 중앙)로도 알림
+    autoFill = true,     -- 거래창을 열면 줄 금액(분배금, 초과분 반환)을 자동 입력
+    chatAll = false,     -- 레이드 전체 시간의 채팅 저장 (꺼짐: 경매 구간만)
+    minQuality = 4,      -- 경매 대상 최소 등급 (4 = 영웅, 보라색)
+    payMode = "party",   -- 분배 지급 방식: party | each
+    recordParty = false, -- 5인 던전에서도 기록 (시험용)
+    minimapAngle = 215,
+}
+
+local function isSecret(v)
+    return type(issecretvalue) == "function" and issecretvalue(v)
+end
+ns.isSecret = isSecret
+
+function ns.Print(msg)
+    DEFAULT_CHAT_FRAME:AddMessage("|cffffd24a[공대 경매]|r " .. tostring(msg))
+end
+
+function ns.Short(name)
+    if not name or isSecret(name) then return nil end
+    if Ambiguate then return Ambiguate(name, "short") end
+    return (strsplit("-", name))
+end
+
+-- 포에버는 캐릭터 이름에 성이 붙는다 (예: "님아 에휴"). UnitName은 이름과 성을 따로 돌려주므로 합쳐서 쓴다.
+-- 채팅과 공격대 명단에는 "이름 성" 전체가 나오기 때문에, 합치지 않으면 같은 사람을 다른 사람으로 본다.
+function ns.UnitFull(unit)
+    local ok, name, last = pcall(UnitName, unit)
+    if not ok or not name or isSecret(name) or name == "" then return nil end
+    if last and not isSecret(last) and last ~= "" and last ~= (GetRealmName and GetRealmName()) then
+        return name .. " " .. last
+    end
+    return name
+end
+
+function ns.Me()
+    return ns.UnitFull("player")
+end
+
+-- ---------------------------------------------------------------- 세션
+function ns.Session(id)
+    for _, s in ipairs(ns.db.sessions) do
+        if s.id == id then return s end
+    end
+end
+
+function ns.Live() return ns.db.live and ns.Session(ns.db.live) or nil end
+
+function ns.View()
+    local s = ns.viewId and ns.Session(ns.viewId)
+    return s or ns.Live() or ns.db.sessions[#ns.db.sessions]
+end
+
+-- 채팅 한 줄을 기록에 남긴다.
+function ns.Chat(session, name, text)
+    session.chat[#session.chat + 1] = { t = time(), n = name, s = text, i = ns.auctionItem and ns.auctionItem.id or nil,
+        q = Ledger.Seq(session) }
+end
+
+function ns.Log(session, kind, itemId, text)
+    if not session then return end
+    Ledger.Log(session, kind, itemId, text, time())
+    session.last = time()
+end
+
+function ns.NewSession(name, mapID)
+    local db = ns.db
+    db.nextId = (db.nextId or 0) + 1
+    local s = {
+        id = db.nextId, name = name or "레이드", mapID = mapID, started = time(), last = time(), char = ns.Me(),
+        items = {}, log = {}, chat = {}, trades = {}, anomalies = {},
+    }
+    db.sessions[#db.sessions + 1] = s
+    db.live = s.id
+    ns.viewId = s.id
+    ns.Log(s, "session", nil, ("레이드 기록 시작: %s"):format(s.name))
+    ns.Refresh()
+    return s
+end
+
+-- 진행자가 직접 새 레이드를 시작할 때: 지금 있는 인스턴스 정보를 함께 적어 둔다.
+function ns.NewSessionHere(name)
+    local mapID, zoneName
+    if ns.InRecordedInstance() then
+        local n, _, _, _, _, _, _, id = GetInstanceInfo()
+        zoneName, mapID = n, id
+    end
+    local s = ns.NewSession(name or zoneName or (GetRealZoneText and GetRealZoneText()) or "레이드", mapID)
+    if mapID then s.zoneUID = ns.zoneUID end
+    return s
+end
+
+function ns.DeleteSession(id)
+    for i, s in ipairs(ns.db.sessions) do
+        if s.id == id then
+            table.remove(ns.db.sessions, i)
+            if ns.db.live == id then ns.db.live = nil end
+            if ns.viewId == id then ns.viewId = nil end
+            break
+        end
+    end
+    ns.Refresh()
+end
+
+-- 인스턴스 입장 시: 같은 던전의 최근 기록이 있으면 이어 쓰고, 없으면 새로 만든다.
+local RESUME_WINDOW = 8 * 3600
+
+function ns.InRecordedInstance()
+    local inInstance, kind = IsInInstance()
+    if not inInstance then return false end
+    return kind == "raid" or (kind == "party" and ns.cfg.recordParty)
+end
+
+function ns.CheckInstance()
+    if not ns.InRecordedInstance() then
+        ns.zoneUID = nil
+        return
+    end
+    local name, _, _, _, _, _, _, mapID = GetInstanceInfo()
+    local live = ns.Live()
+    local me = ns.Me()
+    if RequestRaidInfo then pcall(RequestRaidInfo) end   -- 귀속 번호 조회 (결과는 UPDATE_INSTANCE_INFO로 온다)
+    if live and live.mapID == mapID and live.char == me and (time() - (live.last or 0)) < RESUME_WINDOW then
+        return
+    end
+    for i = #ns.db.sessions, 1, -1 do
+        local s = ns.db.sessions[i]
+        if s.mapID == mapID and s.char == me and (time() - (s.last or 0)) < RESUME_WINDOW then
+            ns.db.live = s.id
+            ns.Log(s, "session", nil, "재입장: 같은 레이드 기록을 이어 씁니다.")
+            ns.Refresh()
+            return
+        end
+    end
+    ns.NewSession(name, mapID)
+end
+
+-- 인스턴스 안 몬스터의 GUID에 들어 있는 번호는 참고용으로만 적어 둔다.
+-- (인스턴스가 비었다가 다시 열리면 번호가 바뀔 수 있어 레이드 구분에는 쓰지 않는다.)
+function ns.SniffGUID(unit)
+    if not ns.InRecordedInstance() then return end
+    local ok, guid = pcall(UnitGUID, unit)
+    if not ok or not guid or isSecret(guid) then return end
+    local kind, _, _, _, zoneUID = strsplit("-", guid)
+    if (kind ~= "Creature" and kind ~= "Vehicle") or not zoneUID then return end
+    ns.zoneUID = zoneUID
+    local live = ns.Live()
+    if live and not live.zoneUID then live.zoneUID = zoneUID end
+end
+
+-- 귀속 번호(같은 주의 같은 공격대 던전이면 변하지 않는 번호)로 레이드를 구분한다.
+-- 번호가 같으면 전멸 후 재입장이든 접속 종료 후 재접속이든 같은 레이드로 이어 쓴다.
+function ns.CheckLockout()
+    if not ns.InRecordedInstance() or not GetNumSavedInstances then return end
+    local zoneName, _, _, _, _, _, _, mapID = GetInstanceInfo()
+    local lockId
+    for i = 1, GetNumSavedInstances() do
+        local name, id, _, _, locked = GetSavedInstanceInfo(i)
+        if name == zoneName and locked and id then lockId = id break end
+    end
+    if not lockId then return end
+    local live = ns.Live()
+    if live and live.mapID == mapID then
+        if live.lockId == lockId then return end
+        if not live.lockId then
+            -- 방금 새로 만든 빈 기록인데 같은 귀속 번호의 예전 기록이 있으면(며칠에 걸친 레이드) 예전 기록으로 합친다.
+            local empty = #live.items == 0 and #live.trades == 0 and not ns.auction
+            for _, s in ipairs(ns.db.sessions) do
+                if empty and s ~= live and s.mapID == mapID and s.lockId == lockId and s.char == ns.Me() then
+                    ns.DeleteSession(live.id)
+                    ns.db.live = s.id
+                    ns.viewId = s.id
+                    ns.Log(s, "session", nil, "같은 귀속 번호의 레이드 기록을 이어 씁니다.")
+                    ns.Refresh()
+                    return
+                end
+            end
+            live.lockId = lockId
+            return
+        end
+    end
+    -- 지금 기록 중인 것과 귀속 번호가 다르다: 같은 번호의 기존 기록을 찾고, 없으면 새 레이드.
+    for _, s in ipairs(ns.db.sessions) do
+        if s.mapID == mapID and s.lockId == lockId and s.char == ns.Me() then
+            if ns.db.live ~= s.id then
+                ns.db.live = s.id
+                ns.Log(s, "session", nil, "같은 귀속 번호의 레이드 기록을 이어 씁니다.")
+                ns.Refresh()
+            end
+            return
+        end
+    end
+    if ns.auction then return end
+    local s = ns.NewSession(zoneName, mapID)
+    s.lockId = lockId
+end
+
+-- ---------------------------------------------------------------- 채팅 송신
+local echo = {}   -- 내가 보낸 문구가 다시 채팅으로 돌아올 때 입찰로 오인하지 않기 위한 목록
+
+local function rawSend(text, channel)
+    local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+    return pcall(send, text, channel)
+end
+
+function ns.Say(text, kind)
+    if #text > 255 then text = text:sub(1, 255) end
+    -- 모든 공지는 공격대 채팅(파티면 파티 채팅)으로 보내 채팅창에 남긴다.
+    local channel
+    if IsInRaid() then
+        channel = "RAID"
+    elseif IsInGroup() then
+        channel = "PARTY"
+    end
+    local live = ns.Live()
+    if live then ns.Chat(live, "[애드온]", text) end
+    if not channel then
+        ns.Print("|cff8fb8ff(혼자 시험 중)|r " .. text)
+        return
+    end
+    echo[#echo + 1] = { text = text, t = GetTime() }
+    local ok = rawSend(text, channel)
+    if not ok then
+        ns.Print("채팅 전송 실패: " .. text)
+        echo[#echo] = nil
+    end
+    -- 경매 시작, 낙찰 같은 주요 공지는 설정에 따라 공격대 경보(화면 중앙)로도 한 번 더 알린다.
+    if kind == "warn" and channel == "RAID" and ns.cfg.raidWarning
+        and (UnitIsGroupLeader("player") or UnitIsGroupAssistant("player")) then
+        echo[#echo + 1] = { text = text, t = GetTime() }
+        rawSend(text, "RAID_WARNING")
+    end
+    return ok and true or false
+end
+
+function ns.SayLines(lines, kind)
+    for i, line in ipairs(lines) do
+        C_Timer.After((i - 1) * 0.4, function() ns.Say(line, kind) end)
+    end
+end
+
+local function consumeEcho(text)
+    local now = GetTime()
+    for i = #echo, 1, -1 do
+        if now - echo[i].t > 15 then table.remove(echo, i) end
+    end
+    for i, e in ipairs(echo) do
+        if e.text == text then
+            table.remove(echo, i)
+            return true
+        end
+    end
+    return false
+end
+
+-- ---------------------------------------------------------------- 채팅 수신
+function ns.OnGroupChat(text, sender, channel)
+    if isSecret(text) or isSecret(sender) then return end
+    local name = ns.Short(sender)
+    if not name then return end
+    local live = ns.Live()
+    local a = ns.auction
+    local mine = name == ns.Me()
+    if mine and consumeEcho(text) then              -- 애드온이 보낸 공지/카운트가 서버를 거쳐 돌아온 것
+        -- 마감 표시 "0"이 돌아왔으면, 그보다 먼저 도착한 입찰이 없었다는 뜻이므로 마감을 확정한다.
+        if a and a.phase == "final" and text == ns.Auction.CLOSE_MARK and channel ~= "WARN" then
+            a:ConfirmClose()
+        end
+        return
+    end
+    if live and (a or (ns.cfg.chatAll and ns.InRecordedInstance())) then
+        ns.Chat(live, name, text)
+    end
+    if a and channel ~= "WARN" then
+        a:OnChat(name, text, GetTime())
+    end
+end
+
+-- ---------------------------------------------------------------- 경매 실행
+function ns.Roster()
+    local list = {}
+    if IsInRaid() then
+        for i = 1, GetNumGroupMembers() do
+            local name, _, group = GetRaidRosterInfo(i)
+            if name then list[#list + 1] = { name = ns.Short(name) or name, group = group or 1 } end
+        end
+    else
+        list[1] = { name = ns.Me(), group = 1 }
+        for i = 1, 4 do
+            local n = ns.UnitFull("party" .. i)
+            if n then list[#list + 1] = { name = n, group = 1 } end
+        end
+    end
+    return list
+end
+
+-- 이름 -> 직업 색. 공격대에서 본 적 있는 사람만 알 수 있어, 본 직업은 저장해 둔다.
+local classSeen = 0
+local function scanClasses()
+    if GetTime() - classSeen < 2 then return end
+    classSeen = GetTime()
+    local known = ns.db.classes
+    if IsInRaid() then
+        for i = 1, GetNumGroupMembers() do
+            local name, _, _, _, _, file = GetRaidRosterInfo(i)
+            if name and file then known[ns.Short(name) or name] = file end
+        end
+    else
+        for _, unit in ipairs({ "player", "party1", "party2", "party3", "party4" }) do
+            local name = ns.UnitFull(unit)
+            local _, file = UnitClass(unit)
+            if name and file then known[name] = file end
+        end
+    end
+end
+
+function ns.ClassColor(name)
+    if not name or not ns.db then return nil end
+    if not ns.db.classes[name] then scanClasses() end
+    local file = ns.db.classes[name]
+    local c = file and RAID_CLASS_COLORS and RAID_CLASS_COLORS[file]
+    if c then return c.r, c.g, c.b end
+    return nil
+end
+
+function ns.NextWaiting(session)
+    for _, it in ipairs(session.items) do
+        if it.auc and it.status == "wait" then return it end
+    end
+end
+
+-- 낙찰로 끝난 경매를 다시 열 수 있는지: 아직 대금을 받지 않았고 아이템도 건네지 않은 낙찰만 가능하다.
+-- (묶음 경매로 낙찰된 것은 여러 줄이 얽혀 있어 재개하지 않는다.)
+function ns.CanResume(item)
+    return item and item.status == "sold" and (item.paid or 0) == 0 and not item.delivered and not ns.auction
+        and (item.bundle or 1) <= 1
+end
+
+function ns.ResumeAuction(item)
+    if not ns.CanResume(item) then return false end
+    return ns.StartAuction(item, item.start, item.inc, true)
+end
+
+-- 같은 아이템 중 지금 경매할 수 있는(대기·유찰) 줄들. 선택한 줄이 맨 앞에 온다.
+function ns.SameWaiting(session, item)
+    local list = { item }
+    if not session or not item.itemID then return list end
+    for _, it in ipairs(session.items) do
+        if it ~= item and it.itemID == item.itemID and it.auc and (it.status == "wait" or it.status == "unsold") then
+            list[#list + 1] = it
+        end
+    end
+    return list
+end
+
+-- 묶음 수량: 같은 아이템이 여러 개 대기 중이면 기본으로 묶는다(최대 3개). 진행자가 바꾼 값이 있으면 그 값을 쓴다.
+function ns.BundleQty(session, item)
+    local max = math.min(3, #ns.SameWaiting(session, item))
+    local want = item.qty or max
+    return math.max(1, math.min(max, want)), max
+end
+
+function ns.StartAuction(item, start, inc, resume)
+    local session = ns.Live()
+    if ns.auction then ns.Print("이미 진행 중인 경매가 있습니다.") return false end
+    if not session or session.items[item.id] ~= item then
+        ns.Print("현재 기록 중인 레이드의 아이템만 경매할 수 있습니다.")
+        return false
+    end
+    if resume then
+        if not ns.CanResume(item) then return false end
+    elseif item.status ~= "wait" and item.status ~= "unsold" then
+        return false
+    end
+    local cfg = ns.cfg
+    -- 재개를 취소하면 원래 낙찰 결과로 되돌리기 위해 보관해 둔다.
+    local prev = resume and { winner = item.winner, price = item.price, tSold = item.tSold, bids = item.bids, gaveup = item.gaveup } or nil
+    -- 묶음 경매에 함께 올릴 같은 아이템들
+    local group = { item }
+    if not resume then
+        local same = ns.SameWaiting(session, item)
+        local qty = ns.BundleQty(session, item)
+        for i = 2, qty do group[i] = same[i] end
+    end
+    item.start = start or cfg.start
+    item.inc = inc or cfg.inc
+    for _, it in ipairs(group) do it.status = "bidding" end
+    ns.auctionItem = item
+    ns.auctionGroup = group
+    ns.auction = ns.Auction.New({
+        link = item.link, start = item.start, inc = item.inc, qty = #group,
+        pre = cfg.pre, wait = cfg.wait, count = cfg.count, nobid = cfg.nobid,
+        announceBids = cfg.announceBids, now = GetTime(),
+        step = ns.Step(), roundDown = cfg.roundDown,
+        resume = prev and { bids = prev.bids, gaveup = prev.gaveup } or nil,
+        say = ns.Say,
+        log = function(kind, text) ns.Log(session, kind, item.id, text) end,
+        onChange = function() ns.Refresh() end,
+        onEnd = function(result, top, winners, price)
+            local a = ns.auction
+            local bids = {}
+            for i, b in ipairs(a.bids) do bids[i] = { name = b.name, amount = b.amount } end
+            for i, it in ipairs(group) do
+                it.bids, it.gaveup = bids, a.gaveupOrder
+                it.start, it.inc = item.start, item.inc
+                local w = (result == "sold") and winners[i] or nil
+                if w then
+                    -- 묶음이면 모두 같은 낙찰가(낙찰자 중 최저 입찰가)를 낸다.
+                    it.status, it.winner, it.price, it.paid, it.tSold = "sold", w.name, price, 0, time()
+                    it.bundle = #group
+                elseif result == "sold" or result == "unsold" then
+                    it.status, it.winner, it.price = "unsold", nil, nil
+                elseif prev then
+                    -- 재개한 경매를 취소: 재개 전 낙찰 결과로 되돌린다.
+                    it.status, it.winner, it.price, it.paid, it.tSold = "sold", prev.winner, prev.price, 0, prev.tSold
+                    it.bids, it.gaveup = prev.bids, prev.gaveup
+                    ns.Log(session, "resume", it.id, ("재개 취소 - 이전 낙찰 유지: %s %d골"):format(prev.winner, prev.price))
+                else
+                    it.status = "wait"
+                end
+                if i > 1 and it.status == "sold" then
+                    ns.Log(session, "sold", it.id, ("묶음 낙찰: %s %d골"):format(it.winner, it.price))
+                end
+            end
+            ns.auction, ns.auctionItem, ns.auctionGroup = nil, nil, nil
+            if ns.ticker then ns.ticker:Cancel() ns.ticker = nil end
+            ns.Refresh()
+            if result == "sold" and cfg.autoNext then
+                C_Timer.After(3, function()
+                    local nextItem = not ns.auction and ns.NextWaiting(session)
+                    if nextItem then ns.StartAuction(nextItem) end
+                end)
+            end
+        end,
+    })
+    ns.ticker = C_Timer.NewTicker(0.1, function()
+        if ns.auction then ns.auction:Tick(GetTime()) end
+    end)
+    ns.Refresh()
+    return true
+end
+
+function ns.SetDice(item, on)
+    local session = ns.View()
+    if on and (item.status == "wait" or item.status == "unsold") then
+        item.status = "dice"
+        ns.Log(session, "dice", item.id, "주사위 분배로 처리 - 경매 대상에서 제외")
+    elseif not on and item.status == "dice" and not item.delivered then
+        item.status = "wait"
+        item.winner = nil
+        ns.Log(session, "dice", item.id, "주사위 처리 취소 - 다시 대기")
+    end
+    ns.Refresh()
+end
+
+-- 목록에서 삭제: 낙찰 전 아이템만 지울 수 있다. 기록(로그)에는 삭제 사실이 남는다.
+function ns.CanRemove(item)
+    if not item or ns.auctionItem == item then return false end
+    return item.status == "wait" or item.status == "unsold" or item.status == "record" or (item.status == "dice" and not item.delivered)
+end
+
+function ns.RemoveItem(item)
+    local session = ns.View()
+    if not session or not ns.CanRemove(item) then return false end
+    item.status, item.auc = "removed", false
+    ns.Log(session, "remove", item.id, "진행자가 목록에서 삭제: " .. (item.link or item.name or "?"))
+    ns.Refresh()
+    return true
+end
+
+-- 전리품 목록에 한 줄 추가 (자동 기록과 수동 추가가 함께 쓴다)
+local QUALITY_BY_COLOR = { ["9d9d9d"] = 0, ["ffffff"] = 1, ["1eff00"] = 2, ["0070dd"] = 3, ["a335ee"] = 4, ["ff8000"] = 5, ["e6cc80"] = 6 }
+
+function ns.LinkQuality(link)
+    local q = tonumber(link:match("|cnIQ(%d)"))
+    if q then return q end
+    local hex = link:match("|c%x%x(%x%x%x%x%x%x)")
+    if hex and QUALITY_BY_COLOR[hex:lower()] then return QUALITY_BY_COLOR[hex:lower()] end
+    local id = tonumber(link:match("item:(%d+)"))
+    if id and C_Item and C_Item.GetItemQualityByID then
+        local ok, quality = pcall(C_Item.GetItemQualityByID, id)
+        if ok and quality then return quality end
+    end
+    return 1
+end
+
+function ns.AddItem(session, link, looter, count, where, manual)
+    local id = #session.items + 1
+    local q = ns.LinkQuality(link)
+    local item = {
+        id = id, link = link, itemID = tonumber(link:match("item:(%d+)")), name = link:match("%[(.-)%]") or "?",
+        q = q, looter = looter, count = count or 1, t = time(), where = where,
+        auc = manual or q >= ns.cfg.minQuality,
+    }
+    item.status = item.auc and "wait" or "record"
+    session.items[id] = item
+    ns.Log(session, "loot", id, ("%s 획득: %s%s%s%s"):format(looter or "?", link, (count or 1) > 1 and (" x" .. count) or "",
+        where and (" (" .. where .. ")") or "", manual and " [수동 추가]" or ""))
+    ns.Refresh()
+    return item
+end
+
+-- 금액 단위는 10골 또는 5골만 쓴다. 다른 값이 저장돼 있어도 10골로 본다.
+function ns.Step()
+    return ns.cfg.step == 5 and 5 or 10
+end
+
+-- 경매 룰 고지: 현재 설정값을 넣어 공격대 채팅으로 알린다.
+function ns.RuleLines()
+    local c = ns.cfg
+    local unit
+    if c.roundDown then
+        unit = ("금액은 %d골 단위로 내림"):format(ns.Step())
+    else
+        unit = ("금액은 %d골 단위만 인정"):format(ns.Step())
+    end
+    local lines = {
+        ("[경매 룰] 숫자만 치면 입찰 (%d골 시작, 최소 %d골 인상, %s). 포기는 ㅈㅈ 또는 gg 만 인식, 번복 불가."):format(c.start, c.inc, unit),
+        ("[경매 룰] 최고가 후 %d초 무입찰이면 %d초 카운트. 채팅에서 0보다 위에 찍힌 입찰까지 인정. 대금은 거래창으로 낙찰가만큼만."):format(c.wait, c.count),
+    }
+    return lines
+end
+
+function ns.AnnounceRules()
+    if ns.auction then ns.Print("경매 진행 중에는 룰을 고지할 수 없습니다.") return end
+    -- 버튼을 연달아 눌러 같은 고지가 여러 번 나가는 것을 막는다.
+    if ns.lastRules and GetTime() - ns.lastRules < 10 then
+        ns.Print("방금 룰을 고지했습니다. 10초 뒤에 다시 고지할 수 있습니다.")
+        return
+    end
+    ns.lastRules = GetTime()
+    ns.SayLines(ns.RuleLines(), "raid")
+    local live = ns.Live()
+    if live then ns.Log(live, "rules", nil, "진행자가 경매 룰을 고지") end
+end
+
+function ns.Refresh()
+    if ns.UI and ns.UI.Refresh then ns.UI.Refresh() end
+end
+
+-- ---------------------------------------------------------------- 이벤트
+local f = CreateFrame("Frame")
+ns.frame = f
+local handlers = {}
+ns.handlers = handlers
+function ns.On(event, fn)
+    handlers[event] = handlers[event] or {}
+    table.insert(handlers[event], fn)
+    f:RegisterEvent(event)
+end
+f:SetScript("OnEvent", function(_, event, ...)
+    local list = handlers[event]
+    if not list then return end
+    for _, fn in ipairs(list) do fn(...) end
+end)
+
+ns.On("ADDON_LOADED", function(name)
+    if name ~= ADDON then return end
+    RaidGoldAuctionDB = RaidGoldAuctionDB or {}
+    local db = RaidGoldAuctionDB
+    db.cfg = db.cfg or {}
+    db.sessions = db.sessions or {}
+    db.classes = db.classes or {}
+    for k, v in pairs(ns.defaults) do
+        if db.cfg[k] == nil then db.cfg[k] = v end
+    end
+    -- 기본 등급을 영웅(보라) 이상으로 바꾸면서, 이전 기본값(희귀)으로 저장돼 있던 설정도 한 번 맞춰 준다.
+    if (db.cfgVer or 1) < 2 then
+        db.cfg.minQuality = 4
+        db.cfgVer = 2
+    end
+    -- 이전 버전은 주사위 문구까지 획득으로 잘못 등록했다(획득자가 "?"로 남음). 이미 쌓인 것도 한 번 정리한다.
+    if not db.fixRollDup then
+        db.fixRollDup = true
+        local total = 0
+        for _, s in ipairs(db.sessions) do
+            local n = 0
+            for _, it in ipairs(s.items) do
+                if it.looter == "?" and (it.status == "wait" or it.status == "record" or it.status == "unsold") then
+                    it.status, it.auc = "removed", false
+                    n = n + 1
+                end
+            end
+            if n > 0 then
+                Ledger.Log(s, "remove", nil, ("주사위 문구로 잘못 등록된 %d건을 목록에서 정리"):format(n), time())
+                total = total + n
+            end
+        end
+        if total > 0 then
+            C_Timer.After(3, function() ns.Print(("잘못 등록된 전리품 %d건을 정리했습니다. 실제로 획득한 아이템만 남겼습니다."):format(total)) end)
+        end
+    end
+    -- 경매 도중 접속이 끊겼던 아이템은 대기로 되돌린다.
+    for _, s in ipairs(db.sessions) do
+        for _, it in ipairs(s.items) do
+            if it.status == "bidding" then it.status = "wait" end
+        end
+    end
+    ns.db, ns.cfg = db, db.cfg
+    if ns.UI and ns.UI.Init then ns.UI.Init() end
+end)
+
+ns.On("PLAYER_ENTERING_WORLD", function() C_Timer.After(1, ns.CheckInstance) end)
+ns.On("ZONE_CHANGED_NEW_AREA", function() C_Timer.After(1, ns.CheckInstance) end)
+ns.On("UPDATE_INSTANCE_INFO", function() ns.CheckLockout() end)
+ns.On("PLAYER_TARGET_CHANGED", function() ns.SniffGUID("target") end)
+ns.On("UPDATE_MOUSEOVER_UNIT", function() ns.SniffGUID("mouseover") end)
+ns.On("NAME_PLATE_UNIT_ADDED", function(unit) if unit then ns.SniffGUID(unit) end end)
+
+ns.On("CHAT_MSG_RAID", function(text, sender) ns.OnGroupChat(text, sender, "RAID") end)
+ns.On("CHAT_MSG_RAID_LEADER", function(text, sender) ns.OnGroupChat(text, sender, "RAID") end)
+ns.On("CHAT_MSG_RAID_WARNING", function(text, sender) ns.OnGroupChat(text, sender, "WARN") end)
+ns.On("CHAT_MSG_PARTY", function(text, sender) if not IsInRaid() then ns.OnGroupChat(text, sender, "PARTY") end end)
+ns.On("CHAT_MSG_PARTY_LEADER", function(text, sender) if not IsInRaid() then ns.OnGroupChat(text, sender, "PARTY") end end)
+
+-- ---------------------------------------------------------------- 명령어
+SLASH_RAIDGOLDAUCTION1 = "/rga"
+SLASH_RAIDGOLDAUCTION2 = "/공대경매"
+SlashCmdList["RAIDGOLDAUCTION"] = function(msg)
+    msg = msg or ""
+    local cmd, rest = msg:match("^(%S+)%s*(.*)$")
+    if cmd == "add" then
+        local session = ns.Live() or ns.NewSessionHere()
+        local n = 0
+        for link in rest:gmatch("(|c.-|Hitem:.-|h%[.-%]|h|r)") do
+            ns.AddItem(session, link, ns.Me(), 1, nil, true)
+            n = n + 1
+        end
+        if n == 0 then ns.Print("사용법: /rga add 뒤에 아이템을 Shift+클릭으로 넣으세요.") end
+    elseif cmd == "rules" or cmd == "룰" then
+        ns.AnnounceRules()
+    elseif cmd == "demo" then
+        ns.MakeDemo()
+    elseif cmd == "new" then
+        ns.NewSessionHere(rest ~= "" and rest or nil)
+    elseif cmd == "sim" then
+        -- 혼자 시험할 때: /rga sim 철수 60   (철수가 채팅에 60을 친 것으로 처리)
+        -- 이름에 성이 있어 공백이 들어가므로, 마지막 한 단어를 내용으로 보고 그 앞 전체를 이름으로 본다.
+        local who, text = rest:match("^(.-)%s+(%S+)%s*$")
+        if who and ns.auction then
+            local live = ns.Live()
+            if live then ns.Chat(live, who, text) end
+            ns.auction:OnChat(who, text, GetTime())
+        else
+            ns.Print("사용법: 경매 진행 중에 /rga sim 이름 내용")
+        end
+    else
+        if ns.UI and ns.UI.Toggle then ns.UI.Toggle() end
+    end
+end

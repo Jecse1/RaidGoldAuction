@@ -1,0 +1,17 @@
+## Interface: 16001
+## Title: |cffffd24a공대 경매|r (RaidGoldAuction)
+## Notes: 공격대 전리품 골드 경매를 채팅 인식으로 자동 진행하고, 전리품·거래·분배를 모두 기록합니다. /rga 또는 /공대경매
+## Author: Jecse
+## Version: @project-version@
+## X-Curse-Project-ID: 1909717
+## X-License: MIT
+## SavedVariables: RaidGoldAuctionDB
+
+Parser.lua
+Auction.lua
+Ledger.lua
+Core.lua
+Loot.lua
+Trade.lua
+UI.lua
+Demo.lua

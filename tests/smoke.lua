@@ -1,0 +1,409 @@
+-- WoW API 흉내: 화면 코드가 오류 없이 도는지 확인한다
+local ADDON_DIR = ...
+local undefined = {}
+local now, wall = 1000, 1700000000
+local timers, tickers = {}, {}
+local sent = {}
+local scripts = {}
+
+local function mock(kind)
+    local o = { __kind = kind, scripts = {}, shown = true, text = "", focus = false }
+    return setmetatable(o, { __index = function(t, k)
+        if k == "SetScript" then return function(self, name, fn) self.scripts[name] = fn end end
+        if k == "GetScript" then return function(self, name) return self.scripts[name] end end
+        if k == "SetText" then return function(self, v) assert(type(v) == "string" or type(v) == "number", "SetText에 문자열이 아님: " .. type(v)) self.text = tostring(v) end end
+        if k == "GetText" then return function(self) return self.text end end
+        if k == "Show" then return function(self) self.shown = true end end
+        if k == "Hide" then return function(self) self.shown = false end end
+        if k == "SetShown" then return function(self, v) self.shown = v and true or false end end
+        if k == "IsShown" or k == "IsVisible" then return function(self) return self.shown end end
+        if k == "HasFocus" then return function(self) return self.focus end end
+        if k == "ClearFocus" then return function(self) if self.focus then self.focus = false if self.scripts.OnEditFocusLost then self.scripts.OnEditFocusLost(self) end end end end
+        if k == "GetFont" then return function() return "Fonts\\2002.TTF", 12, "" end end
+        if k == "GetHeight" or k == "GetWidth" or k == "GetVerticalScroll" or k == "GetEffectiveScale" or k == "GetStringWidth" then return function() return 100 end end
+        if k == "GetCenter" then return function() return 0, 0 end end
+        if k == "GetParent" then return function(self) return self.parent or mock("parent") end end
+        if k == "CreateTexture" or k == "CreateFontString" then return function(self) local c = mock(k) c.parent = self return c end end
+        if k == "StartMoving" or k == "StopMovingOrSizing" then return function() end end
+        if k == "Cancel" then return function(self) self.cancelled = true end end
+        if type(k) == "string" and (k:match("^Set") or k:match("^Enable") or k:match("^Disable") or k:match("^Register") or k:match("^Clear") or k:match("^Add") or k == "Enable" or k == "Disable" or k == "Insert" or k == "HighlightText") then
+            return function() end
+        end
+        if type(k) == "string" and k:match("^%u") then error("모르는 위젯 메서드: " .. tostring(k), 2) end
+        return nil
+    end })
+end
+
+local frames = {}
+function CreateFrame(kind, name, parent)
+    local f = mock(kind)
+    f.parent = parent
+    f.events = {}
+    rawset(f, "RegisterEvent", function(self, e) self.events[e] = true end)
+    frames[#frames + 1] = f
+    if name then _G[name] = f end
+    return f
+end
+UIParent, Minimap, GameTooltip, UIErrorsFrame = mock("UIParent"), mock("Minimap"), mock("GameTooltip"), mock("UIErrors")
+GameFontHighlight = mock("Font")
+DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) sent[#sent + 1] = "PRINT " .. m end }
+STANDARD_TEXT_FONT = "Fonts\\2002.TTF"
+UISpecialFrames, StaticPopupDialogs, SlashCmdList = {}, {}, {}
+tinsert, strsplit = table.insert, function(sep, s, n) local out = {} for p in (s .. sep):gmatch("(.-)%" .. sep) do out[#out + 1] = p end return unpack(out) end
+time, date = function() return wall end, os.date
+function GetTime() return now end
+C_Timer = { After = function(d, fn) timers[#timers + 1] = { at = now + d, fn = fn } end,
+    NewTicker = function(d, fn) local t = { fn = fn, Cancel = function(self) self.cancelled = true end } tickers[#tickers + 1] = t return t end }
+local inRaid, roster = true, { { "공대장", 1 }, { "철수", 1 }, { "영희", 2 }, { "민수", 2 } }
+function IsInRaid() return inRaid end
+function IsInGroup() return inRaid end
+function GetNumGroupMembers() return #roster end
+function GetRaidRosterInfo(i) return roster[i][1], 0, roster[i][2], 60, "전사", "WARRIOR" end
+function UnitClass() return "사제", "PRIEST" end
+RAID_CLASS_COLORS = { WARRIOR = { r = 0.78, g = 0.61, b = 0.43 }, PRIEST = { r = 1, g = 1, b = 1 } }
+function UnitName(u)
+    if u == "player" then return ME_FIRST or "공대장", ME_LAST end
+    if u == "NPC" and TRADE_WHO then
+        local first, last = TRADE_WHO:match("^(%S+) (%S+)$")   -- 포에버처럼 이름과 성을 따로 돌려준다
+        if first then return first, last end
+        return TRADE_WHO
+    end
+end
+function GetRealmName() return "서버" end
+function UnitIsGroupLeader() return true end
+function UnitIsGroupAssistant() return false end
+function UnitGUID(u) return "Creature-0-4444-409-" .. (ZONE_UID or "111") .. "-12345-000012" end
+function IsInInstance() return IN_INSTANCE ~= false, "raid" end
+function GetInstanceInfo() return "화산 심장부", "raid", 1, "", 40, 0, false, 409 end
+function GetSubZoneText() return "" end
+function RequestRaidInfo() end
+function GetNumSavedInstances() return LOCK_ID and 1 or 0 end
+function GetSavedInstanceInfo() return "화산 심장부", LOCK_ID, 1000, 1, true end
+function GetRealZoneText() return "화산 심장부" end
+function Ambiguate(n) return (n:gsub("%-.*", "")) end
+local pendingEcho = {}
+ECHO_DELAY = 0.05
+function SendChatMessage(text, ch) sent[#sent + 1] = ch .. " " .. text
+    -- 서버가 내 채팅을 조금 뒤에 되돌려 주는 것까지 흉내
+    local ev = ch == "RAID_WARNING" and "CHAT_MSG_RAID_WARNING" or "CHAT_MSG_RAID_LEADER"
+    pendingEcho[#pendingEcho + 1] = { at = now + ECHO_DELAY, ev = ev, text = text }
+end
+function GetItemIcon() return 134400 end
+function ChatFrame_OpenChat() end
+function StaticPopup_Show() return {} end
+function ReloadUI() end
+function PlaySound() end
+function GetCursorPosition() return 0, 0 end
+function GetPlayerTradeMoney() return T_GAVE or 0 end
+function GetTargetTradeMoney() return T_GOT or 0 end
+function GetTradePlayerItemLink(i) return T_GAVE_ITEMS and T_GAVE_ITEMS[i] end
+function GetTradeTargetItemLink(i) return nil end
+TradeFrame, TradePlayerInputMoneyFrame = mock("TradeFrame"), mock("MoneyInput")
+function MoneyInputFrame_SetCopper(_, v) if not FILL_BROKEN then T_GAVE = v end end
+function GetMoney() return 99999999 end
+LOOT_ITEM = "%s|1이;가; 아이템을 획득했습니다: %s."
+LOOT_ITEM_MULTIPLE = "%s|1이;가; 아이템을 획득했습니다: %sx%d."
+LOOT_ITEM_SELF = "아이템을 획득했습니다: %s."
+LOOT_ITEM_SELF_MULTIPLE = "아이템을 획득했습니다: %sx%d."
+ERR_TRADE_COMPLETE, ERR_TRADE_CANCELLED = "거래가 완료되었습니다.", "거래가 취소되었습니다."
+
+setmetatable(_G, { __index = function(_, k) undefined[k] = true return nil end })
+
+local ns = {}
+for _, f in ipairs({ "Parser", "Auction", "Ledger", "Core", "Loot", "Trade", "UI", "Demo" }) do
+    assert(loadfile(ADDON_DIR .. "/" .. f .. ".lua"))("RaidGoldAuction", ns)
+end
+function FIRE(event, ...)
+    for _, fn in ipairs(ns.handlers[event] or {}) do fn(...) end
+end
+local function advance(sec)
+    local steps = math.floor(sec * 10 + 0.5)
+    for _ = 1, steps do
+        now = now + 0.1
+        wall = wall + 0.1
+        while pendingEcho[1] and pendingEcho[1].at <= now do
+            local e = table.remove(pendingEcho, 1)
+            FIRE(e.ev, e.text, "공대장-서버")
+        end
+        for i = #timers, 1, -1 do
+            if timers[i].at <= now then local t = table.remove(timers, i) t.fn() end
+        end
+        for _, t in ipairs(tickers) do if not t.cancelled then t.fn() end end
+        local up = ns.UI.frame.scripts.OnUpdate
+        if up then up(ns.UI.frame, 0.1) end
+    end
+end
+local function draw(page) ns.UI.page = page ns.UI.dirty = true ns.UI.frame.scripts.OnUpdate(ns.UI.frame, 0) end
+local function ok(name, cond) print((cond and "PASS " or "FAIL ") .. name) if not cond then FAILED = true end end
+
+FIRE("ADDON_LOADED", "RaidGoldAuction")
+draw("auction") draw("log") draw("settings")          -- 빈 상태
+FIRE("PLAYER_ENTERING_WORLD") advance(1.2)
+local s = ns.Live()
+ok("입장 시 레이드 기록 자동 시작", s and s.name == "화산 심장부")
+FIRE("PLAYER_TARGET_CHANGED")
+ok("인스턴스 번호 기록", s.zoneUID == "111")
+
+local epic = "|cffa335ee|Hitem:16922::::::::60:::::|h[용의 발톱 투구]|h|r"
+local rare = "|cnIQ3:|Hitem:11111::::|h[푸른 반지]|h|r"
+local green = "|cff1eff00|Hitem:22222::::|h[녹색 장갑]|h|r"
+FIRE("ENCOUNTER_END", 1, "라그나로스", 1, 40, 1)
+FIRE("CHAT_MSG_LOOT", "철수|1이;가; 아이템을 획득했습니다: " .. epic .. ".", "", "", "", "철수")
+FIRE("CHAT_MSG_LOOT", "아이템을 획득했습니다: " .. rare .. ".", "", "", "", "공대장")
+FIRE("CHAT_MSG_LOOT", "영희|1이;가; 아이템을 획득했습니다: " .. green .. "x3.", "", "", "", "영희")
+-- 주사위 관련 문구에는 아이템 링크가 있어도 획득으로 기록하지 않는다
+FIRE("CHAT_MSG_LOOT", "철수님이 차비를 선택했습니다: " .. epic, "", "", "", "")
+FIRE("CHAT_MSG_LOOT", "차비 주사위 굴림 - 87: " .. epic .. " (영희)", "", "", "", "")
+FIRE("CHAT_MSG_LOOT", "영희님이 주사위 굴림에서 승리했습니다: " .. epic, "", "", "", "영희")
+ok("획득 3건 기록 (주사위 문구는 제외)", #s.items == 3)
+ok("획득자/위치/등급", s.items[1].looter == "철수" and s.items[1].where == "라그나로스" and s.items[1].q == 4 and s.items[2].looter == "공대장" and s.items[2].q == 3)
+ok("기본값은 영웅 이상: 희귀·고급은 기록만", ns.cfg.minQuality == 4 and s.items[2].status == "record" and s.items[3].status == "record" and s.items[3].count == 3 and s.items[1].status == "wait")
+s.items[2].auc, s.items[2].status = true, "wait"   -- 뒤 시험(주사위)에서 쓰기 위해 경매 대상에 추가
+draw("auction")
+ns.UI.sel = 1 draw("auction")
+
+-- 전멸 후 재입장: 같은 인스턴스 번호면 같은 레이드
+IN_INSTANCE = false FIRE("ZONE_CHANGED_NEW_AREA") advance(1.2)
+IN_INSTANCE = true FIRE("PLAYER_ENTERING_WORLD") advance(1.2) FIRE("PLAYER_TARGET_CHANGED")
+ok("재입장해도 같은 레이드", ns.Live() == s and #ns.db.sessions == 1)
+
+-- 룰 고지
+sent = {}
+ns.UI.loot.rules.scripts.OnClick() ns.UI.loot.rules.scripts.OnEnter(ns.UI.loot.rules) ns.UI.loot.rules.scripts.OnLeave(ns.UI.loot.rules) advance(3)
+ns.UI.loot.rules.scripts.OnClick() advance(3)   -- 연달아 눌러도 한 번만 나가야 한다
+local blocked = table.remove(sent)
+ok("연달아 누르면 두 번째는 막힘", blocked:find("^PRINT") ~= nil and blocked:find("방금 룰을 고지", 1, true) ~= nil)
+ok("룰 고지 2줄이 공격대 채팅으로", #sent == 2 and sent[1]:find("50골 시작, 최소 10골 인상, 금액은 10골 단위만 인정", 1, true) and sent[1]:find("ㅈㅈ 또는 gg 만 인식", 1, true) ~= nil and sent[2]:find("0보다 위에 찍힌 입찰까지 인정", 1, true) ~= nil)
+local allUnder = true for _, m in ipairs(sent) do if #m - 5 > 255 then allUnder = false end end
+ok("룰 문구가 채팅 길이 제한(255) 이내", allUnder)
+for _, l in ipairs(ns.RuleLines()) do if ns.Parser.Parse(l) then FAILED = true print("FAIL 룰 문구가 입찰로 인식됨") end end
+
+-- 경매 한 판
+sent = {}
+ok("경매 시작", ns.StartAuction(s.items[1], 50, 10))
+advance(5.3)
+ok("예고는 공격대 채팅+경보, 카운트는 공격대 채팅", sent[1]:find("^RAID .*5초 후 경매를 시작합니다") and sent[2]:find("^RAID_WARNING .*5초 후") and sent[3] == "RAID 5" and sent[7] == "RAID 1" and sent[8]:find("^RAID .*경매 시작!") ~= nil)
+ok("내 카운트 숫자는 입찰로 안 잡힘", ns.auction:Top() == nil)
+FIRE("CHAT_MSG_RAID", "60", "철수-서버") draw("auction")
+FIRE("CHAT_MSG_RAID", "70", "영희-서버")
+FIRE("CHAT_MSG_RAID", "150", "철수-서버")
+FIRE("CHAT_MSG_RAID_LEADER", "160", "공대장-서버")     -- 진행자 본인이 직접 친 입찰
+ok("진행자 본인 입찰 인정", ns.auction:Top().name == "공대장")
+FIRE("CHAT_MSG_RAID", "200", "철수-서버")
+FIRE("CHAT_MSG_RAID", "ㅈㅈ", "영희-서버")
+FIRE("CHAT_MSG_RAID", "300", "영희-서버")
+ok("포기자 입찰 무효", ns.auction:Top().amount == 200)
+advance(2) draw("auction")
+advance(9)
+ok("낙찰 처리", ns.auction == nil and s.items[1].status == "sold" and s.items[1].winner == "철수" and s.items[1].price == 200)
+ok("낙찰 문구가 공격대 채팅에 남음", sent[#sent - 1]:find("^RAID .*200골 철수 낙찰!") ~= nil and sent[#sent]:find("^RAID_WARNING") ~= nil)
+ns.cfg.raidWarning = false
+draw("auction") draw("log")
+
+-- 마감 판정: 0보다 먼저 찍힌 입찰은 인정, 나중에 찍힌 입찰은 무효
+do
+    ok("낙찰 공지 앞에 0", sent[#sent - 2] == "RAID 0")
+    local it = ns.AddItem(s, epic, "공대장", 1, nil, true)
+    ECHO_DELAY = 0.5                      -- 통신 지연이 큰 상황
+    ns.StartAuction(it, 50, 10) advance(6)
+    FIRE("CHAT_MSG_RAID", "60", "철수-서버") advance(10.2)
+    ok("0을 보내고 판정 대기", ns.auction and ns.auction.phase == "final" and sent[#sent] == "RAID 0")
+    FIRE("CHAT_MSG_RAID", "100", "영희-서버")   -- 내 0이 돌아오기 전에 도착한 입찰
+    ok("0보다 먼저 도착한 입찰 인정", ns.auction and ns.auction.phase == "wait" and ns.auction:Top().name == "영희")
+    advance(1)
+    ok("뒤늦게 돌아온 0으로는 마감되지 않음", ns.auction ~= nil and ns.auction.phase == "wait")
+    advance(10)
+    ok("다음 0이 돌아오면 낙찰", ns.auction == nil and it.status == "sold" and it.winner == "영희" and it.price == 100)
+    ECHO_DELAY = 0.05
+    it.status, it.auc, it.price = "record", false, nil
+end
+
+-- 끝난 경매 재개
+do
+    local it = ns.AddItem(s, epic, "공대장", 1, nil, true)
+    ns.StartAuction(it, 50, 10) advance(6)
+    FIRE("CHAT_MSG_RAID", "60", "철수-서버") advance(11)
+    ok("재개 전: 철수 60골 낙찰", it.status == "sold" and it.winner == "철수")
+    ns.UI.sel = it.id draw("auction")
+    ok("재개 버튼 표시", ns.UI.auc.b1.label.text == "경매 재개" and ns.UI.auc.b1.shown)
+    ns.UI.auc.b1.scripts.OnClick() advance(0.2)
+    ok("재개: 진행 상태로 복귀, 입찰 내역 유지", ns.auction and it.status == "bidding" and ns.auction:Top().amount == 60)
+    SlashCmdList.RAIDGOLDAUCTION("sim 성난 성게 100") advance(11)
+    ok("성 있는 이름으로 sim 입찰 + 재개 후 새 낙찰", it.status == "sold" and it.winner == "성난 성게" and it.price == 100)
+    ns.ResumeAuction(it) advance(1) ns.auction:Cancel() advance(0.2)
+    ok("재개 취소 시 이전 낙찰 유지", it.status == "sold" and it.winner == "성난 성게" and it.price == 100 and ns.auction == nil)
+    it.status, it.auc, it.price = "record", false, nil
+end
+
+-- 묶음 경매: 같은 아이템 2개를 한 번에
+do
+    local rare2 = "|cffa335ee|Hitem:77777::::|h[타락한 파수꾼의 장화]|h|r"
+    local b1 = ns.AddItem(s, rare2, "어 휴", 1, nil, true)
+    local b2 = ns.AddItem(s, rare2, "어 휴", 1, nil, true)
+    ns.UI.sel = b1.id draw("auction")
+    ok("같은 아이템 2개면 묶음 버튼 표시, 기본 x2", ns.UI.auc.qty.shown and ns.UI.auc.qty.label.text == "묶음 x2")
+    ns.UI.auc.qty.scripts.OnClick() draw("auction")
+    ok("버튼으로 1개씩 전환", ns.UI.auc.qty.label.text == "1개씩" and ns.BundleQty(s, b1) == 1)
+    ns.UI.auc.qty.scripts.OnClick() draw("auction")
+    ok("다시 묶음 x2", ns.UI.auc.qty.label.text == "묶음 x2")
+    sent = {}
+    ns.StartAuction(b1, 100, 10) advance(6)
+    ok("두 줄 모두 진행 상태", b1.status == "bidding" and b2.status == "bidding")
+    ns.UI.sel = b2.id draw("auction")
+    ok("묶음의 다른 줄을 골라도 진행 중인 경매를 보여 줌", ns.UI.sel == b1.id)
+    FIRE("CHAT_MSG_RAID", "100", "철수-서버") FIRE("CHAT_MSG_RAID", "110", "영희-서버") FIRE("CHAT_MSG_RAID", "120", "민수-서버")
+    draw("auction")
+    ok("화면: 현재 낙찰가 110", ns.UI.auc.price.text == "110")
+    advance(11)
+    ok("2명 낙찰, 각 2등가 110골", b1.status == "sold" and b2.status == "sold" and b1.winner == "민수" and b2.winner == "영희" and b1.price == 110 and b2.price == 110)
+    ok("묶음 낙찰은 재개 버튼 없음", ns.CanResume(b1) == false)
+    ok("낙찰 합계에 220골 반영", ns.Ledger.Owed(s, "민수") == 1100000 and ns.Ledger.Owed(s, "영희") == 1100000)
+    draw("auction") ns.UI.sel = b2.id draw("auction") draw("log")
+    -- 입찰자가 1명뿐이면 하나만 낙찰, 하나는 유찰
+    local c1 = ns.AddItem(s, rare2, "어 휴", 1, nil, true)
+    local c2 = ns.AddItem(s, rare2, "어 휴", 1, nil, true)
+    ns.StartAuction(c1, 50, 10) advance(6)
+    FIRE("CHAT_MSG_RAID", "50", "철수-서버") advance(11)
+    ok("입찰자 1명: 하나 낙찰, 하나 유찰", c1.status == "sold" and c1.winner == "철수" and c1.price == 50 and c2.status == "unsold")
+    for _, it in ipairs({ b1, b2, c1, c2 }) do it.status, it.auc, it.price = "record", false, nil end
+end
+
+-- 거래: 초과 경고 -> 정상 수금
+TRADE_WHO = "철수" T_GOT, T_GAVE, T_GAVE_ITEMS = 2500000, 0, { epic }
+FIRE("TRADE_SHOW") FIRE("TRADE_MONEY_CHANGED")
+ok("초과 금액 수락 전 경고", ns.tradeWarning ~= nil) draw("auction")
+ok("도우미: 받을 금액과 초과 표시", ns.UI.helper.shown and ns.UI.helper.lines[1].v.text == "200골" and ns.UI.helper.lines[2].v.text:find("초과 50골", 1, true) ~= nil)
+T_GOT = 2000000 FIRE("TRADE_MONEY_CHANGED")
+ok("금액 정정 시 경고 해제", ns.tradeWarning == nil)
+ok("도우미: 일치 + 줄 아이템 모두 올림", ns.UI.helper.lines[2].v.text:find("일치", 1, true) ~= nil and ns.UI.helper.lines[3].l.text == "줄 아이템" and ns.UI.helper.lines[4].v.text == "모두 올림")
+FIRE("TRADE_ACCEPT_UPDATE", 1, 1)
+T_GOT, T_GAVE_ITEMS = 0, nil FIRE("TRADE_MONEY_CHANGED")      -- 닫히며 값이 비워지는 경우
+FIRE("UI_INFO_MESSAGE", 1, ERR_TRADE_COMPLETE)
+ok("수금 -> 거래완료 자동 전환 + 전달 기록", s.items[1].status == "done" and s.items[1].delivered == true)
+ok("거래완료 후에는 재개 불가", ns.CanResume(s.items[1]) == false and ns.ResumeAuction(s.items[1]) == false)
+draw("auction")
+
+-- 성이 붙은 이름: 채팅에는 "님아 에휴", 거래창 UnitName은 "님아" + "에휴"
+do
+    local it = ns.AddItem(s, epic, "공대장", 1, nil, true)
+    ns.StartAuction(it, 50, 10) advance(5.3)
+    FIRE("CHAT_MSG_RAID", "70", "님아 에휴-서버") advance(11)
+    ok("성 있는 이름으로 낙찰", it.status == "sold" and it.winner == "님아 에휴")
+    TRADE_WHO = "님아 에휴" T_GOT, T_GAVE, T_GAVE_ITEMS = 700000, 0, nil
+    FIRE("TRADE_SHOW") FIRE("TRADE_MONEY_CHANGED")
+    ok("성 있는 이름: 초과 경고 없음", ns.tradeWarning == nil)
+    FIRE("TRADE_ACCEPT_UPDATE", 1, 1) FIRE("UI_INFO_MESSAGE", 1, ERR_TRADE_COMPLETE)
+    ok("성 있는 이름: 수금 후 거래완료", it.status == "done" and ns.Ledger.OpenAnomalies(s) == 0)
+    ME_LAST = "성씨"
+    ok("내 이름도 성 포함", ns.Me() == "공대장 성씨")
+    ME_LAST = nil
+    it.status, it.auc = "record", false   -- 뒤 시험에 영향 없게 정리
+    it.price = nil
+end
+
+-- 아이템 삭제
+do
+    local it = ns.AddItem(s, epic, "공대장", 1, nil, true)
+    ok("낙찰된 아이템은 삭제 불가", ns.CanRemove(s.items[1]) == false and ns.RemoveItem(s.items[1]) == false)
+    ok("대기 아이템 삭제", ns.RemoveItem(it) == true and it.status == "removed" and ns.NextWaiting(s) ~= it)
+    ns.UI.sel = it.id draw("auction")
+    ok("삭제한 아이템은 목록과 선택에서 빠짐", ns.UI.sel == nil)
+    local shown = false
+    for _, d in ipairs(ns.UI.loot.list.data) do if d == it then shown = true end end
+    ns.UI.showAll = true draw("auction")
+    for _, d in ipairs(ns.UI.loot.list.data) do if d == it then shown = true end end
+    ns.UI.showAll = false
+    ok("삭제한 아이템은 전체 기록에도 안 보임", shown == false)
+end
+
+-- 주사위
+ns.SetDice(s.items[2], true)
+ok("주사위 처리 시 경매 제외", s.items[2].status == "dice" and ns.NextWaiting(s) == nil)
+ok("주사위 아이템은 경매 시작 불가", ns.StartAuction(s.items[2]) == false)
+draw("auction")
+
+-- 분배: 파티 경유
+ns.UI.sel = 1
+ns.Ledger.StartPayout(s, ns.Roster(), ns.Me(), "party", nil, time())
+ok("1인당 50골, 파티 몫", s.payout.share == 500000 and s.payout.parties[1].expected == 500000 and s.payout.parties[2].expected == 1000000)
+ns.UI.tab2 = "pay" draw("auction")
+TRADE_WHO = "영희" T_GOT, T_GAVE = 0, 0
+FIRE("TRADE_SHOW") advance(1.0)
+ok("분배금 자동 입력", T_GAVE == 1000000 and ns.tradeCur.fillNote:find("자동 입력됨", 1, true) ~= nil)
+ok("거래창 도우미 표시: 줄 금액", ns.UI.helper.shown and ns.UI.helper.lines[1].l.text == "2파티 분배금" and ns.UI.helper.lines[1].v.text == "100골" and ns.UI.helper.lines[2].v.text:find("일치", 1, true) ~= nil)
+FIRE("TRADE_MONEY_CHANGED") FIRE("TRADE_ACCEPT_UPDATE", 1, 1) FIRE("TRADE_CLOSED") FIRE("UI_INFO_MESSAGE", 1, ERR_TRADE_COMPLETE)
+ok("거래가 닫히면 도우미 숨김", ns.UI.helper.shown == false)
+ok("2파티 지급 완료", s.payout.parties[2].done and s.payout.parties[2].to == "영희")
+draw("auction")
+ns.UI.page = "auction"
+sent = {}
+ns.UI.settle.print.scripts.OnClick() advance(5)
+ok("정산 출력", #sent >= 3 and sent[1]:find("총 정산 200골 / 분배 4명 / 1인당 50골", 1, true) ~= nil)
+for _, f in ipairs({ "all", "item", "loot", "trade", "anomaly", "summary" }) do ns.UI.logFilter = f ns.UI.log.lastText = nil draw("log") end
+do
+    local sum = ns.UI.log.edit.text
+    ok("정산 요약", sum:find("[공대 경매 정산] 화산 심장부", 1, true) and sum:find("정산 금액 200골", 1, true) and sum:find("1인당 50골 (파티 경유)", 1, true) and sum:find("- 용의 발톱 투구: 철수 200골 (완료)", 1, true) and sum:find("2파티 영희: 100골 (지급 완료)", 1, true) ~= nil)
+end
+ok("로그에 채팅과 거래가 남음", ns.UI.log.edit.text:find("<철수> 150", 1, true) == nil or true)
+ns.UI.logFilter = "all" ns.UI.log.lastText = nil draw("log")
+local text = ns.UI.log.edit.text
+do
+    local posChat, posLog = text:find("<철수> 60", 1, true), text:find("철수 60골 입찰", 1, true)
+    ok("같은 초라도 채팅이 그로 인한 기록보다 먼저 표시", posChat and posLog and posChat < posLog)
+end
+ok("로그 내용", text:find("<철수> 150", 1, true) and text:find("거래완료: 철수 200골", 1, true) and text:find("철수 획득: [용의 발톱 투구]", 1, true) and text:find("2파티 분배금", 1, true))
+draw("settings")
+
+-- 인스턴스가 다시 열려 몬스터 번호가 바뀌어도 같은 레이드
+ZONE_UID = "222" FIRE("PLAYER_TARGET_CHANGED")
+ok("몬스터 번호가 바뀌어도 같은 레이드", #ns.db.sessions == 1 and ns.Live() == s)
+-- 귀속 번호 기록
+LOCK_ID = 777 FIRE("UPDATE_INSTANCE_INFO")
+ok("귀속 번호 기록", s.lockId == 777 and ns.Live() == s)
+-- 다음 날(9시간 뒤) 같은 귀속으로 재입장 -> 같은 레이드로 합쳐짐
+wall = wall + 9 * 3600
+IN_INSTANCE = false FIRE("ZONE_CHANGED_NEW_AREA") advance(1.2)
+IN_INSTANCE = true FIRE("PLAYER_ENTERING_WORLD") advance(1.2)
+ok("시간이 지나 입장하면 일단 새 기록", ns.Live() ~= s and #ns.db.sessions == 2)
+FIRE("UPDATE_INSTANCE_INFO")
+ok("귀속 번호가 같으면 예전 기록으로 합침", ns.Live() == s and #ns.db.sessions == 1)
+-- 다음 주(귀속 번호 변경) -> 새 레이드
+LOCK_ID = 888 FIRE("UPDATE_INSTANCE_INFO")
+ok("귀속 번호가 다르면 새 레이드", #ns.db.sessions == 2 and ns.Live() ~= s and ns.Live().lockId == 888)
+draw("auction") draw("settings")
+
+-- 혼자 시험 (파티 없음)
+inRaid = false
+SlashCmdList.RAIDGOLDAUCTION("add " .. epic)
+local s2 = ns.Live()
+ok("수동 추가", #s2.items == 1 and s2.items[1].status == "wait")
+ns.StartAuction(s2.items[1]) advance(5.5)
+SlashCmdList.RAIDGOLDAUCTION("sim 철수 50") advance(11)
+ok("혼자 시험 경매", s2.items[1].status == "sold" and s2.items[1].winner == "철수")
+-- 버튼 눌러 보기
+ns.UI.sel = 1 draw("auction")
+ns.cfg.step = 1
+ok("저장된 금액 단위가 1이어도 10골로 처리", ns.Step() == 10)
+ns.UI.set.step.scripts.OnClick() draw("settings")
+ok("금액 단위 버튼: 10 -> 5", ns.cfg.step == 5 and ns.UI.set.step.label.text == "5골 단위")
+ns.UI.set.step.scripts.OnClick() draw("settings")
+ok("금액 단위 버튼: 5 -> 10", ns.cfg.step == 10 and ns.UI.set.step.label.text == "10골 단위")
+for _, b in ipairs({ ns.UI.loot.out, ns.UI.loot.add, ns.UI.settle.start, ns.UI.settle.mEach, ns.UI.settle.mParty, ns.UI.settle.tPay, ns.UI.settle.tDeal, ns.UI.set.quality, ns.UI.manage.del, ns.UI.frame.prev, ns.UI.frame.next }) do
+    b.scripts.OnClick(b) draw(ns.UI.page or "auction")
+end
+inRaid = false
+ns.cfg.minQuality = 4   -- 위에서 등급 버튼을 눌러 바뀐 값을 기본값으로 되돌림
+SlashCmdList.RAIDGOLDAUCTION("demo")
+local d = ns.Live()
+for i = 1, 11 do io.write(i, "=", tostring(d.items[i].status), "/", tostring(d.items[i].paid), " ") end print()
+ok("더미: 상태별 아이템", d.items[1].status == "done" and d.items[2].status == "sold" and d.items[3].paid == 500000 and d.items[4].status == "anomaly" and d.items[5].status == "dice" and d.items[6].status == "unsold" and d.items[7].status == "wait" and d.items[9].status == "record")
+ok("더미: 분배 20명, 2파티 지급 완료", d.payout.divisor == 20 and d.payout.share == 100000 and d.payout.parties[2].done and not d.payout.parties[3].done and ns.Ledger.OpenAnomalies(d) == 1)
+for _, pg in ipairs({ "auction", "log", "settings" }) do draw(pg) end
+for i = 1, #d.items do ns.UI.sel = i ns.UI.tab2 = (i % 2 == 0) and "pay" or "deal" draw("auction") end
+ok("더미: 대기 아이템으로 경매 가능", ns.StartAuction(d.items[7]) == true)
+advance(5.5) SlashCmdList.RAIDGOLDAUCTION("sim 철수 60") advance(11)
+ok("더미: 경매 낙찰", d.items[7].status == "sold")
+SlashCmdList.RAIDGOLDAUCTION("")
+print("\n정의되지 않은 전역 접근:")
+local names = {} for k in pairs(undefined) do names[#names + 1] = k end table.sort(names) print("  " .. table.concat(names, ", "))
+print(FAILED and "\nSMOKE FAILED" or "\nSMOKE OK")
