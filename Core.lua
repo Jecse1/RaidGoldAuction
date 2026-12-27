@@ -511,6 +511,24 @@ function ns.SetDE(item, on)
     return true
 end
 
+-- 주사위 대상의 개수 (옷감, 정수처럼 여러 개를 한꺼번에 나누는 아이템)
+function ns.SetCount(item, n)
+    local session = ns.View()
+    n = tonumber(n)
+    if not session or not n or not ns.CanRoll(item) or ns.InRoll(item) then return false end
+    n = math.max(1, math.min(9999, math.floor(n)))
+    if (item.count or 1) ~= n then
+        item.count = n
+        ns.Log(session, "dice", item.id, ("개수를 %d개로 지정"):format(n))
+    end
+    ns.Refresh()
+    return true
+end
+
+function ns.DiceLabel(it)
+    return (it.link or it.name or "?") .. ((it.count or 1) > 1 and ("x" .. it.count) or "") .. (it.de and "(뽀각)" or "")
+end
+
 -- 하이/로우 칸에 넣거나(mode = "high" | "low") 뺀다(nil).
 function ns.SetRollMode(item, mode)
     local session = ns.View()
@@ -540,7 +558,7 @@ function ns.AnnounceDice()
     local lines = {}
     for _, mode in ipairs({ "high", "low" }) do
         local links = {}
-        for i, it in ipairs(ns.RollGroup(session, mode)) do links[i] = (it.link or it.name or "?") .. (it.de and "(뽀각)" or "") end
+        for i, it in ipairs(ns.RollGroup(session, mode)) do links[i] = ns.DiceLabel(it) end
         for _, line in ipairs(ns.Roll.LinkLines(links, "[주사위] " .. ns.Roll.MODE_NAME[mode] .. " : ")) do
             if #links > 0 then lines[#lines + 1] = line end
         end
@@ -571,7 +589,7 @@ function ns.StartRoll()
         groups[mode] = ns.RollGroup(session, mode)
         piles[mode] = {}
         for i, it in ipairs(groups[mode]) do
-            piles[mode][i] = (it.link or it.name or "?") .. (it.de and "(뽀각)" or "")
+            piles[mode][i] = ns.DiceLabel(it)
             all[#all + 1] = it
         end
     end
@@ -814,13 +832,16 @@ SlashCmdList["RAIDGOLDAUCTION"] = function(msg)
         -- 주사위 대상에 바로 추가 (누락된 아이템, 뽀각 재료 등). 경매 대상에는 올리지 않는다.
         local session = ns.Live() or ns.NewSessionHere()
         local n = 0
-        for link in rest:gmatch("(|c.-|Hitem:.-|h%[.-%]|h|r)") do
-            local it = ns.AddItem(session, link, ns.Me(), 1, nil, true)
+        -- 링크 바로 뒤에 숫자를 쓰면 개수로 본다:  /rga dice [룬무늬 옷감] 20 [물의 정수]x3
+        for link, tail in (rest .. "|c"):gmatch("(|c.-|Hitem:.-|h%[.-%]|h|r)(.-)%f[|]") do
+            local count = tonumber(tail:match("^%s*[xX*]?%s*(%d+)")) or 1
+            count = math.max(1, math.min(9999, count))
+            local it = ns.AddItem(session, link, ns.Me(), count, nil, true)
             it.status = "dice"
             ns.Log(session, "dice", it.id, "주사위 대상으로 직접 추가")
             n = n + 1
         end
-        if n == 0 then ns.Print("사용법: /rga dice 뒤에 아이템을 Shift+클릭으로 넣으세요.") end
+        if n == 0 then ns.Print("사용법: /rga dice 뒤에 아이템을 Shift+클릭으로 넣으세요. 링크 뒤에 숫자를 쓰면 개수입니다.") end
         ns.Refresh()
     elseif cmd == "rules" or cmd == "룰" then
         ns.AnnounceRules()

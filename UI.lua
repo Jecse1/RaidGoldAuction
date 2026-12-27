@@ -1049,9 +1049,9 @@ local function itemRow(r, w)
     r:SetScript("OnLeave", function() GameTooltip:Hide() end)
 end
 
-local function fillItemRow(r, it)
+local function fillItemRow(r, it, showCount)
     r.icon:SetTexture(icon(it.itemID))
-    r.name:SetText((it.de and "|cfff2994a[뽀각]|r " or "") .. it.name)
+    r.name:SetText((it.de and "|cfff2994a[뽀각]|r " or "") .. it.name .. ((showCount ~= false and (it.count or 1) > 1) and (" x" .. it.count) or ""))
     color(r.name, QUALITY[it.q] or C.text)
     r.iconEdge:Color(QUALITY[it.q] or C.line, 0.9)
 end
@@ -1088,19 +1088,34 @@ local function buildDice(page)
     p.say:SetPoint("LEFT", p.add, "RIGHT", 4, 0)
     p.say:SetScript("OnClick", function() ns.AnnounceDice() end)
     p.add:SetScript("OnClick", function()
-        ns.Print("채팅 입력창에 /rga dice 가 입력됩니다. 뒤에 아이템을 Shift+클릭으로 넣고 Enter를 누르세요. (여러 개 가능)")
+        ns.Print("채팅 입력창에 /rga dice 가 입력됩니다. 뒤에 아이템을 Shift+클릭으로 넣고 Enter를 누르세요. 링크 뒤에 숫자를 쓰면 개수입니다. 예: [룬무늬 옷감] 20")
         if ChatFrame_OpenChat then ChatFrame_OpenChat("/rga dice ") end
     end)
     p.list = list(p, 276, 390, 30, function(r)
-        itemRow(r, 132)
+        itemRow(r, 96)
         r.low = button(r, "로우", 42, 20)
         r.low:SetPoint("RIGHT", -6, 0)
         r.high = button(r, "하이", 42, 20)
         r.high:SetPoint("RIGHT", r.low, "LEFT", -3, 0)
+        r.cnt = edit(r, 34, true, function(v)
+            if r.editItem and v and v >= 1 then ns.SetCount(r.editItem, v) else ns.Refresh() end
+        end)
+        r.cnt:SetSize(34, 20)
+        r.cnt:SetMaxLetters(4)
+        r.cnt:SetPoint("RIGHT", r.high, "LEFT", -4, 0)
+        r.cnt:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:AddLine("개수")
+            GameTooltip:AddLine("옷감, 정수처럼 여러 개를 한꺼번에 나눌 때 개수를 적습니다.", 0.85, 0.85, 0.85, true)
+            GameTooltip:Show()
+        end)
+        r.cnt:SetScript("OnLeave", function() GameTooltip:Hide() end)
         r.high:SetScript("OnClick", function() if r.data then ns.SetRollMode(r.data, "high") end end)
         r.low:SetScript("OnClick", function() if r.data then ns.SetRollMode(r.data, "low") end end)
     end, function(r, it)
-        fillItemRow(r, it)
+        fillItemRow(r, it, false)
+        if not r.cnt:HasFocus() then r.editItem = it end
+        r.cnt:Set(it.count or 1)
     end)
     p.list:SetPoint("TOPLEFT", 12, -44)
     p.empty = fs(p, 12, C.dim, "CENTER")
@@ -1277,7 +1292,7 @@ local function summaryText(s)
                 ((it.paid or 0) > 0 and ("미수 " .. Ledger.FormatMoney(it.price * 10000 - it.paid)) or "수금 대기")
             deals[#deals + 1] = ("- %s: %s %d골 (%s)"):format(it.name, it.winner or "?", it.price, st)
         elseif it.status == "dice" then
-            dice[#dice + 1] = ("- %s%s%s%s"):format(it.name, it.de and " (뽀각)" or "", it.winner and (": " .. it.winner) or ": 미정",
+            dice[#dice + 1] = ("- %s%s%s%s"):format(it.name .. ((it.count or 1) > 1 and (" x" .. it.count) or ""), it.de and " (뽀각)" or "", it.winner and (": " .. it.winner) or ": 미정",
                 it.rollN and (" (주사위 " .. it.rollN .. ", " .. (ns.Roll.MODE_NAME[it.rollMode] or "") .. ")") or "")
         end
     end

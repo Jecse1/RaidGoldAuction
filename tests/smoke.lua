@@ -419,6 +419,16 @@ do
     draw("dice")
     local last = live.items[#live.items]
     ok("주사위 탭 아이템 추가: 등급과 무관하게 2건이 주사위 대상으로", #ns.DicePool(live) == before + 2 and last.status == "dice" and last.q == 2)
+    SlashCmdList.RAIDGOLDAUCTION("dice " .. L(9020, "룬무늬 옷감") .. " 20 " .. L(9021, "물의 정수") .. "x3 " .. L(9022, "한개템"))
+    local n = #live.items
+    ok("추가할 때 링크 뒤 숫자를 개수로", live.items[n - 2].count == 20 and live.items[n - 1].count == 3 and live.items[n].count == 1)
+    draw("dice")
+    local row
+    for _, r in ipairs(ns.UI.dicePool.list.rows) do if r.data == live.items[n] then row = r end end
+    row.cnt.text = "7" row.cnt.scripts.OnEditFocusLost(row.cnt) draw("dice")
+    ok("목록의 숫자 칸으로 개수 지정", live.items[n].count == 7)
+    ok("채팅 표기: 링크 뒤에 x개수", ns.DiceLabel(live.items[n - 2]):find("룬무늬 옷감]|h|rx20", 1, true) ~= nil)
+    for i = n - 2, n do live.items[i].status = "removed" end
     ns.UI.dicePool.add.scripts.OnClick()
     last.status, live.items[#live.items - 1].status = "removed", "removed"
 end
