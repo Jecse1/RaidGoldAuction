@@ -417,7 +417,7 @@ do
     e1.status, e2.status, e3.status = "removed", "removed", "removed"
     IN_INSTANCE = nil
     ns.UI.sel = c.id draw("auction")
-    ok("뽀각 완료 표시: 누가 부숴 무엇이 나왔는지", ns.UI.auc.bidder.text:find("뽀각 → [눈부신 큰 결정]", 1, true) ~= nil)
+    ok("뽀각 완료 표시: 누가 부숴 무엇이 나왔는지", ns.UI.auc.bidder.text:find("|T134400:16:16", 1, true) and ns.UI.auc.bidder.text:find("|cff0070dd눈부신 큰 결정|r x1", 1, true) ~= nil)
     ns.UI.sel = mat.id draw("auction")
     c = mat
     draw("dice")

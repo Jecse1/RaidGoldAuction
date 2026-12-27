@@ -266,6 +266,19 @@ local function plain(text)
     return text
 end
 
+-- 뽀각 결과 표시: 아이콘 + 등급 색 이름 + 개수  (예: [아이콘] 눈부신 큰 결정 x1)
+local function deResult(it, size)
+    local out = it.deOut
+    if not out then return "?" end
+    local link = out:match("(|c.-|Hitem:.-|h%[.-%]|h|r)")
+    if not link then return plain(out) end
+    local count = tonumber(out:match("|rx(%d+)$")) or 1
+    local id = tonumber(link:match("item:(%d+)"))
+    local q = QUALITY[ns.LinkQuality(link)] or C.text
+    return ("|T%s:%d:%d:0:0:64:64:5:59:5:59|t |cff%02x%02x%02x%s|r x%d"):format(tostring(icon(id)), size or 14, size or 14,
+        math.floor(q[1] * 255), math.floor(q[2] * 255), math.floor(q[3] * 255), link:match("%[(.-)%]") or "?", count)
+end
+
 -- ---------------------------------------------------------------- 선택 상태
 local function session() return ns.View() end
 
@@ -343,7 +356,7 @@ local function buildLoot(page)
             end
         elseif it.status == "de" then
             r.tag:SetText(it.deDone and "뽀각 완료" or "뽀각 대기")
-            if it.deDone then r.sub:SetText(("-> %s%s"):format(plain(it.deOut or "?"):gsub("^%[(.-)%]", "%1"), it.deGuess and " (추정)" or "")) end
+            if it.deDone then r.sub:SetText(("%s%s"):format(deResult(it, 12), it.deGuess and " (추정)" or "")) end
         end
         local live = it.status == "bidding"
         color(r.tag, live and C.ink or st[2])
@@ -680,7 +693,7 @@ local function refreshAuction()
             p.bidder:SetText(it.status == "dice" and (it.winner and ((it.rollN and ("당첨 " .. cname(it.winner) .. " (주사위 " .. it.rollN .. ")") or cname(it.winner))
                     .. (it.delivered and " · 전달함" or (it.mat and (" · 재료 보유 " .. cname(it.looter)) or " · 전달 대기")))
                 or (it.mat and ("재료 보유 " .. cname(it.looter) .. " · 주사위 탭에서 굴리기") or "경매 제외 · 주사위 탭에서 굴리기")) or
-                (it.status == "de" and (it.deDone and (("%s 뽀각 → %s%s"):format(cname(it.deBy), plain(it.deOut or "?"), it.deGuess and " (순서 추정)" or ""))
+                (it.status == "de" and (it.deDone and (("%s 뽀각 → %s%s"):format(cname(it.deBy), deResult(it, 16), it.deGuess and " (순서 추정)" or ""))
                     or (it.deGiven and ("담당 " .. cname(it.deGiven) .. "에게 넘김 · 재료 대기")
                         or "뽀각 대기 · 재료가 나오면 주사위 탭으로"))) or
                 (it.status == "unsold" and "유찰 - 재경매 가능" or ""))
