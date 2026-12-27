@@ -17,6 +17,7 @@ ns.defaults = {
     autoFill = true,     -- 거래창을 열면 줄 금액(분배금, 초과분 반환)을 자동 입력
     chatAll = false,     -- 레이드 전체 시간의 채팅 저장 (꺼짐: 경매 구간만)
     minQuality = 4,      -- 경매 대상 최소 등급 (4 = 영웅, 보라색)
+    rollTime = 15,       -- 주사위 제한 시간(초)
     payMode = "party",   -- 분배 지급 방식: party | each
     recordParty = false, -- 5인 던전에서도 기록 (시험용)
     minimapAngle = 215,
@@ -460,17 +461,152 @@ function ns.SetDice(item, on)
     if on and (item.status == "wait" or item.status == "unsold") then
         item.status = "dice"
         ns.Log(session, "dice", item.id, "주사위 분배로 처리 - 경매 대상에서 제외")
-    elseif not on and item.status == "dice" and not item.delivered then
+    elseif not on and item.status == "dice" and not item.delivered and not ns.InRoll(item) then
         item.status = "wait"
-        item.winner = nil
+        item.winner, item.de, item.deGiven, item.rollMode, item.rollN = nil, nil, nil, nil, nil
         ns.Log(session, "dice", item.id, "주사위 처리 취소 - 다시 대기")
     end
     ns.Refresh()
 end
 
+-- ---------------------------------------------------------------- 주사위 분배
+function ns.InRoll(item)
+    if not ns.rollItems then return false end
+    for _, it in ipairs(ns.rollItems) do if it == item then return true end end
+    return false
+end
+
+-- 주사위로 나눌 수 있는 아이템: 유찰된 것과, 주사위(뽀각 포함)로 돌렸지만 아직 당첨자가 없는 것
+function ns.CanRoll(item)
+    return item and item.status ~= nil and not item.delivered and not item.winner
+        and (item.status == "unsold" or item.status == "dice")
+end
+
+function ns.DicePool(session)
+    local list = {}
+    if not session then return list end
+    for _, it in ipairs(session.items) do
+        if ns.CanRoll(it) then list[#list + 1] = it end
+    end
+    return list
+end
+
+-- 뽀각 처리: 아이템을 부수고 나온 재료를 주사위로 나눈다. 경매 대상에서 빠진다.
+function ns.CanDE(item)
+    return item and not item.delivered and not item.winner and not ns.InRoll(item) and ns.auctionItem ~= item
+        and (item.status == "wait" or item.status == "unsold" or item.status == "dice")
+end
+
+function ns.SetDE(item, on)
+    local session = ns.View()
+    if not session or not ns.CanDE(item) then return false end
+    if on then
+        item.status, item.de = "dice", true
+        ns.Log(session, "dice", item.id, "뽀각 처리 - 재료를 주사위로 분배")
+    elseif item.de then
+        item.de, item.deGiven = nil, nil
+        ns.Log(session, "dice", item.id, "뽀각 처리 취소")
+    end
+    ns.Refresh()
+    return true
+end
+
+-- 하이/로우 칸에 넣거나(mode = "high" | "low") 뺀다(nil).
+function ns.SetRollMode(item, mode)
+    local session = ns.View()
+    if not session or not ns.CanRoll(item) or ns.InRoll(item) then return false end
+    if mode ~= "high" and mode ~= "low" then mode = nil end
+    if mode and item.status == "unsold" then
+        item.status = "dice"
+        ns.Log(session, "dice", item.id, "유찰 아이템을 주사위 분배로 넘김")
+    end
+    item.rollMode = mode
+    ns.Refresh()
+    return true
+end
+
+function ns.RollGroup(session, mode)
+    local list = {}
+    for _, it in ipairs(ns.DicePool(session)) do
+        if it.rollMode == mode then list[#list + 1] = it end
+    end
+    return list
+end
+
+-- 주사위 결과만 취소한다(다시 굴릴 수 있게). 이미 건넨 아이템은 취소할 수 없다.
+function ns.ClearRoll(item)
+    local session = ns.View()
+    if not session or item.status ~= "dice" or not item.winner or item.delivered then return false end
+    ns.Log(session, "roll", item.id, ("주사위 결과 취소 (당첨자 %s)"):format(item.winner))
+    item.winner, item.rollN, item.tRolled = nil, nil, nil
+    ns.Refresh()
+    return true
+end
+
+function ns.StartRoll(mode)
+    local session = ns.Live()
+    if not session then ns.Print("현재 기록 중인 레이드가 없습니다.") return false end
+    if ns.roll then ns.Print("이미 진행 중인 주사위가 있습니다.") return false end
+    if ns.auction then ns.Print("경매가 끝난 뒤에 주사위를 시작하세요.") return false end
+    local group = ns.RollGroup(session, mode)
+    if #group == 0 then return false end
+    local links = {}
+    for i, it in ipairs(group) do links[i] = (it.link or it.name or "?") .. (it.de and "(뽀각)" or "") end
+    local members
+    if IsInGroup() then
+        members = {}
+        for _, m in ipairs(ns.Roster()) do members[m.name] = true end
+    end
+    local first = group[1]
+    ns.rollItems = group
+    ns.roll = ns.Roll.New({
+        mode = mode, links = links, time = ns.cfg.rollTime,
+        isMember = members and function(name) return members[name] == true end or nil,
+        say = ns.Say,
+        log = function(kind, text) ns.Log(session, kind, first.id, text) end,
+        onChange = function() ns.Refresh() end,
+        onEnd = function(result, winner)
+            if result == "won" then
+                for i, it in ipairs(group) do
+                    it.winner, it.rollN, it.tRolled = winner.name, winner.n, time()
+                    if i > 1 then
+                        ns.Log(session, "roll", it.id, ("묶음 주사위 당첨: %s (%d)"):format(winner.name, winner.n))
+                    end
+                end
+            end
+            ns.lastRoll = { mode = mode, board = ns.roll:Board(), result = result, winner = winner and winner.name or nil, session = session.id }
+            ns.roll, ns.rollItems = nil, nil
+            if ns.rollTicker then ns.rollTicker:Cancel() ns.rollTicker = nil end
+            ns.Refresh()
+        end,
+    })
+    ns.lastRoll = nil
+    ns.rollTicker = C_Timer.NewTicker(0.1, function()
+        if ns.roll then ns.roll:Tick(GetTime()) end
+    end)
+    ns.Refresh()
+    return true
+end
+
+local rollPattern, rollOrder
+function ns.OnSystemMessage(text)
+    if isSecret(text) or type(text) ~= "string" then return end
+    if rollPattern == nil then
+        rollPattern, rollOrder = ns.Roll.MakePattern(RANDOM_ROLL_RESULT)
+        rollPattern = rollPattern or false
+    end
+    local name, n, lo, hi = ns.Roll.Parse(text, rollPattern or nil, rollOrder)
+    if not name then return end
+    local r = ns.roll
+    if not r or r.phase ~= "open" then return end
+    local live = ns.Live()
+    if live then ns.Chat(live, name, ("주사위 %d (%d-%d)"):format(n, lo, hi)) end
+    r:OnRoll(name, n, lo, hi, GetTime())
+end
+
 -- 목록에서 삭제: 낙찰 전 아이템만 지울 수 있다. 기록(로그)에는 삭제 사실이 남는다.
 function ns.CanRemove(item)
-    if not item or ns.auctionItem == item then return false end
+    if not item or ns.auctionItem == item or ns.InRoll(item) then return false end
     return item.status == "wait" or item.status == "unsold" or item.status == "record" or (item.status == "dice" and not item.delivered)
 end
 
@@ -622,6 +758,7 @@ ns.On("PLAYER_TARGET_CHANGED", function() ns.SniffGUID("target") end)
 ns.On("UPDATE_MOUSEOVER_UNIT", function() ns.SniffGUID("mouseover") end)
 ns.On("NAME_PLATE_UNIT_ADDED", function(unit) if unit then ns.SniffGUID(unit) end end)
 
+ns.On("CHAT_MSG_SYSTEM", function(text) ns.OnSystemMessage(text) end)
 ns.On("CHAT_MSG_RAID", function(text, sender) ns.OnGroupChat(text, sender, "RAID") end)
 ns.On("CHAT_MSG_RAID_LEADER", function(text, sender) ns.OnGroupChat(text, sender, "RAID") end)
 ns.On("CHAT_MSG_RAID_WARNING", function(text, sender) ns.OnGroupChat(text, sender, "WARN") end)
@@ -648,6 +785,14 @@ SlashCmdList["RAIDGOLDAUCTION"] = function(msg)
         ns.MakeDemo()
     elseif cmd == "new" then
         ns.NewSessionHere(rest ~= "" and rest or nil)
+    elseif cmd == "roll" then
+        -- 혼자 시험할 때: /rga roll 철수 77   (철수가 /주사위 100 으로 77을 굴린 것으로 처리)
+        local who, n = rest:match("^(.-)%s+(%d+)%s*$")
+        if who and ns.roll then
+            ns.OnSystemMessage(("%s님이 주사위를 굴려 %d이 나왔습니다. (1-100)"):format(who, tonumber(n)))
+        else
+            ns.Print("사용법: 주사위 진행 중에 /rga roll 이름 숫자")
+        end
     elseif cmd == "sim" then
         -- 혼자 시험할 때: /rga sim 철수 60   (철수가 채팅에 60을 친 것으로 처리)
         -- 이름에 성이 있어 공백이 들어가므로, 마지막 한 단어를 내용으로 보고 그 앞 전체를 이름으로 본다.

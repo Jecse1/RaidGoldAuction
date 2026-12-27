@@ -110,7 +110,7 @@ ERR_TRADE_COMPLETE, ERR_TRADE_CANCELLED = "거래가 완료되었습니다.", "�
 setmetatable(_G, { __index = function(_, k) undefined[k] = true return nil end })
 
 local ns = {}
-for _, f in ipairs({ "Parser", "Auction", "Ledger", "Core", "Loot", "Trade", "UI", "Demo" }) do
+for _, f in ipairs({ "Parser", "Auction", "Roll", "Ledger", "Core", "Loot", "Trade", "UI", "Demo" }) do
     assert(loadfile(ADDON_DIR .. "/" .. f .. ".lua"))("RaidGoldAuction", ns)
 end
 function FIRE(event, ...)
@@ -367,6 +367,56 @@ IN_INSTANCE = true FIRE("PLAYER_ENTERING_WORLD") advance(1.2)
 ok("시간이 지나 입장하면 일단 새 기록", ns.Live() ~= s and #ns.db.sessions == 2)
 FIRE("UPDATE_INSTANCE_INFO")
 ok("귀속 번호가 같으면 예전 기록으로 합침", ns.Live() == s and #ns.db.sessions == 1)
+-- 주사위 분배 (유찰 -> 하이/로우, 뽀각, 묶음, 동수 탈락)
+RANDOM_ROLL_RESULT = "%s님이 주사위를 굴려 %d|1이;가; 나왔습니다. (%d-%d)"
+do
+    local function L(id, name) return "|cffa335ee|Hitem:" .. id .. "::::::::60:::::|h[" .. name .. "]|h|r" end
+    local function roll(who, n, hi) FIRE("CHAT_MSG_SYSTEM", ("%s님이 주사위를 굴려 %d이 나왔습니다. (1-%d)"):format(who, n, hi or 100)) end
+    local live = ns.Live()
+    local a = ns.AddItem(live, L(9001, "유찰검"), "철수", 1)
+    local b = ns.AddItem(live, L(9002, "유찰방패"), "철수", 1)
+    local c = ns.AddItem(live, L(9003, "유찰활"), "철수", 1)
+    a.status, b.status = "unsold", "unsold"
+    ns.UI.sel = c.id draw("auction")
+    ok("대기 아이템: 버튼 4개 (경매, 주사위, 뽀각, 삭제)", ns.UI.auc.b3.label.text == "뽀각" and ns.UI.auc.b4.label.text == "삭제")
+    ns.UI.auc.b3.scripts.OnClick() draw("auction")
+    ok("뽀각 버튼: 주사위 대상으로 넘어가고 뽀각 표시", c.status == "dice" and c.de == true and ns.UI.auc.b2.label.text == "뽀각 취소")
+    draw("dice")
+    ok("주사위 탭: 유찰 2건 + 뽀각 1건이 대상 목록에", #ns.UI.dicePool.list.data >= 3)
+    ok("칸이 비면 굴리기 불가", ns.StartRoll("high") == false)
+    ns.SetRollMode(a, "high") ns.SetRollMode(b, "high") ns.SetRollMode(c, "low") draw("dice")
+    ok("하이 2개, 로우 1개 지정 (유찰 -> 주사위)", #ns.UI.pileHigh.list.data == 2 and #ns.UI.pileLow.list.data == 1 and a.status == "dice")
+    sent = {}
+    ns.UI.pileHigh.go.scripts.OnClick() advance(0.3) draw("dice")
+    ok("하이 시작 공지 + 링크", ns.roll ~= nil and sent[1]:find("[주사위 하이]", 1, true) and sent[1]:find("2개를 모두", 1, true) and sent[#sent]:find("유찰검", 1, true) ~= nil)
+    ok("진행 중에는 다른 주사위/경매 시작 불가", ns.StartRoll("low") == false and ns.UI.pileHigh.go.label.text == "즉시 마감")
+    roll("철수", 90) roll("영희", 90) roll("민수", 55) roll("공대장", 30) roll("민수", 100) roll("지나가던사람", 99) roll("영희", 5, 10)
+    draw("dice")
+    ok("주사위 접수: 공대원 4명만, 재굴림 무시", #ns.roll.rolls == 4 and ns.roll.seen["민수"] == 55)
+    advance(15.5) draw("dice")
+    ok("하이 결과: 90 동수 탈락, 민수(55)가 2개 모두 당첨", ns.roll == nil and a.winner == "민수" and b.winner == "민수" and a.rollN == 55)
+    ok("결과 공지", sent[#sent]:find("당첨: 민수 (55)", 1, true) and sent[#sent]:find("동수 탈락: 90(철수, 영희)", 1, true) ~= nil)
+    ok("당첨 내역 표시", #ns.UI.diceBoard.done.data >= 2 and #ns.UI.pileHigh.list.data == 0)
+    -- 로우: 뽀각 아이템, 즉시 마감
+    ns.UI.pileLow.go.scripts.OnClick() advance(0.3)
+    roll("철수", 1) roll("영희", 1) roll("공대장", 4)
+    ns.UI.pileLow.go.scripts.OnClick() draw("dice")
+    ok("로우 결과: 1 동수 탈락, 공대장(4) 당첨", c.winner == "공대장" and c.rollN == 4)
+    -- 결과 취소 후 다시 굴리기, 전원 동수
+    ns.ClearRoll(c) draw("dice")
+    ok("결과 취소: 다시 로우 칸으로", c.winner == nil and #ns.UI.pileLow.list.data == 1)
+    ns.StartRoll("low") advance(0.3) roll("철수", 3) roll("영희", 3) ns.roll:ForceEnd() draw("dice")
+    ok("전원 동수: 당첨자 없음, 아이템은 칸에 남음", c.winner == nil and #ns.UI.pileLow.list.data == 1 and ns.lastRoll.result == "none")
+    ns.StartRoll("low") advance(0.3) ns.UI.pileLow.stop.scripts.OnClick() draw("dice")
+    ok("주사위 취소", ns.roll == nil and c.winner == nil)
+    -- 당첨 아이템 거래
+    ok("거래 도우미용: 민수에게 줄 아이템 2개", #ns.Ledger.ItemsToGive(live, "민수") == 2)
+    ns.Ledger.ApplyTrade(live, { who = "민수", t = 1, gaveItems = { a.link, b.link } })
+    ok("당첨자에게 전달 기록", a.delivered and b.delivered)
+    draw("auction") draw("log") draw("dice")
+    ns.SetRollMode(c, nil)
+end
+
 -- 다음 주(귀속 번호 변경) -> 새 레이드
 LOCK_ID = 888 FIRE("UPDATE_INSTANCE_INFO")
 ok("귀속 번호가 다르면 새 레이드", #ns.db.sessions == 2 and ns.Live() ~= s and ns.Live().lockId == 888)

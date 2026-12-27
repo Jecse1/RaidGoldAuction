@@ -9,6 +9,7 @@
 
 Parser.lua
 Auction.lua
+Roll.lua
 Ledger.lua
 Core.lua
 Loot.lua

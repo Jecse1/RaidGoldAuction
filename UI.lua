@@ -329,6 +329,14 @@ local function buildLoot(page)
         end
         local st = STATUS[it.status] or STATUS.record
         r.tag:SetText(st[1])
+        if it.status == "dice" then
+            if it.winner then
+                r.tag:SetText(it.delivered and "전달" or "당첨")
+                r.sub:SetText(("%s%s"):format(cname(it.winner), it.rollN and ("  주사위 " .. it.rollN) or ""))
+            elseif it.de then
+                r.tag:SetText("뽀각")
+            end
+        end
         local live = it.status == "bidding"
         color(r.tag, live and C.ink or st[2])
         r.pillBg:SetColorTexture(C.accent[1], C.accent[2], C.accent[3], live and 1 or 0)
@@ -537,6 +545,15 @@ local function buildAuction(page)
     p.b2:SetPoint("LEFT", p.b1, "RIGHT", 3, 0)
     p.b3 = button(p, "", 102, 30, "danger")
     p.b3:SetPoint("LEFT", p.b2, "RIGHT", 3, 0)
+    p.b4 = button(p, "", 75, 30, "danger")
+    p.b4:SetPoint("LEFT", p.b3, "RIGHT", 3, 0)
+    p.b4:Hide()
+    p.b4:SetScript("OnClick", function() if p.act4 then p.act4() end end)
+    function p:Widths(four)
+        local w = four and 76 or 102
+        self.b1:SetWidth(w) self.b2:SetWidth(w) self.b3:SetWidth(w)
+        if not four then self.b4:Hide() self.act4 = nil end
+    end
     p.b1:SetScript("OnClick", function() if p.act1 then p.act1() end end)
     p.b2:SetScript("OnClick", function() if p.act2 then p.act2() end end)
     p.b3:SetScript("OnClick", function() if p.act3 then p.act3() end end)
@@ -645,7 +662,10 @@ local function refreshAuction()
             p.priceLabel:SetText(it.status == "dice" and "주사위 분배" or "시작가")
             p.price:SetText(it.status == "dice" and "-" or tostring(it.start or ns.cfg.start))
             p.coin:SetShown(it.status ~= "dice")
-            p.bidder:SetText(it.status == "dice" and (it.winner and (cname(it.winner) .. "에게 전달함") or "경매 제외") or
+            p.priceLabel:SetText(it.status == "dice" and (it.de and "뽀각 후 주사위 분배" or "주사위 분배") or "시작가")
+            p.bidder:SetText(it.status == "dice" and (it.winner and ((it.rollN and ("당첨 " .. cname(it.winner) .. " (주사위 " .. it.rollN .. ")") or cname(it.winner))
+                    .. (it.delivered and " · 전달함" or (it.de and "" or " · 전달 대기")))
+                or (it.deGiven and ("뽀각 담당 " .. cname(it.deGiven) .. "에게 넘김") or "경매 제외 · 주사위 탭에서 굴리기")) or
                 (it.status == "unsold" and "유찰 - 재경매 가능" or ""))
         end
         for i = #(it.bids or {}), 1, -1 do
@@ -661,20 +681,23 @@ local function refreshAuction()
 
     -- 버튼
     local live = isLive(s)
+    p:Widths(false)
     if a then
         p.act1 = setButton(p.b1, "입찰 취소", nil, a.phase ~= "pre" and a:Top() ~= nil, function() a:Undo(GetTime()) end)
         p.act2 = setButton(p.b2, "즉시 마감", nil, a.phase ~= "pre", function() a:ForceEnd() end)
         p.act3 = setButton(p.b3, "경매 취소", "danger", true, function() a:Cancel() end)
     elseif it.status == "wait" or it.status == "unsold" then
-        p.act1 = setButton(p.b1, it.status == "unsold" and "재경매 시작" or "경매 시작", "primary", live and not ns.auction, function()
+        p:Widths(true)
+        p.act1 = setButton(p.b1, it.status == "unsold" and "재경매" or "경매 시작", "primary", live and not ns.auction, function()
             commitEdits()
             ns.StartAuction(it, it.start or ns.cfg.start, it.inc or ns.cfg.inc)
         end)
         p.act2 = setButton(p.b2, "주사위", nil, true, function() ns.SetDice(it, true) end)
-        p.act3 = setButton(p.b3, "목록에서 삭제", "danger", ns.CanRemove(it), function() ns.RemoveItem(it) end)
+        p.act3 = setButton(p.b3, "뽀각", nil, ns.CanDE(it), function() ns.SetDE(it, true) end)
+        p.act4 = setButton(p.b4, "삭제", "danger", ns.CanRemove(it), function() ns.RemoveItem(it) end)
     elseif it.status == "dice" then
-        p.act1 = setButton(p.b1, "대기로 되돌리기", nil, not it.delivered, function() ns.SetDice(it, false) end)
-        p.act2 = setButton(p.b2)
+        p.act1 = setButton(p.b1, "대기로 되돌리기", nil, not it.delivered and not ns.InRoll(it), function() ns.SetDice(it, false) end)
+        p.act2 = setButton(p.b2, it.de and "뽀각 취소" or "뽀각", nil, ns.CanDE(it), function() ns.SetDE(it, not it.de) end)
         p.act3 = setButton(p.b3, "목록에서 삭제", "danger", ns.CanRemove(it), function() ns.RemoveItem(it) end)
     elseif it.status == "record" then
         p.act1 = setButton(p.b1, "경매 대상 추가", nil, true, function()
@@ -1002,13 +1025,197 @@ local function refreshSettle()
     p.list:SetData(data)
 end
 
+-- ---------------------------------------------------------------- 주사위
+local function itemRow(r, w)
+    r.iconBox = CreateFrame("Frame", nil, r)
+    r.iconBox:SetSize(24, 24)
+    r.iconBox:SetPoint("LEFT", 8, 0)
+    r.icon = r.iconBox:CreateTexture(nil, "ARTWORK")
+    r.icon:SetPoint("TOPLEFT", 1, -1)
+    r.icon:SetPoint("BOTTOMRIGHT", -1, 1)
+    r.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    r.iconEdge = border(r.iconBox, C.line)
+    r.name = fs(r, 12)
+    r.name:SetPoint("LEFT", 40, 0)
+    r.name:SetWidth(w)
+    r.name:SetWordWrap(false)
+    r:SetScript("OnEnter", function(self)
+        if self.data and self.data.link then
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            pcall(GameTooltip.SetHyperlink, GameTooltip, self.data.link)
+            GameTooltip:Show()
+        end
+    end)
+    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+end
+
+local function fillItemRow(r, it)
+    r.icon:SetTexture(icon(it.itemID))
+    r.name:SetText((it.de and "|cfff2994a[뽀각]|r " or "") .. it.name)
+    color(r.name, QUALITY[it.q] or C.text)
+    r.iconEdge:Color(QUALITY[it.q] or C.line, 0.9)
+end
+
+local function buildPile(page, mode, y)
+    local label = ns.Roll.MODE_NAME[mode]
+    local p = panel(page, label .. (mode == "high" and " · 가장 높은 사람" or " · 가장 낮은 사람"), 320, 312, 246)
+    p:ClearAllPoints()
+    p:SetPoint("TOPLEFT", 320, y)
+    p.list = list(p, 288, 150, 30, function(r)
+        itemRow(r, 190)
+        r.out = button(r, "빼기", 44, 20)
+        r.out:SetPoint("RIGHT", -6, 0)
+        r.out:SetScript("OnClick", function() if r.data then ns.SetRollMode(r.data, nil) end end)
+    end, function(r, it)
+        fillItemRow(r, it)
+        r.out:SetOn(not ns.InRoll(it))
+    end)
+    p.list:SetPoint("TOPLEFT", 12, -44)
+    p.empty = fs(p, 11, C.dim, "CENTER")
+    p.empty:SetPoint("TOPLEFT", 20, -96)
+    p.empty:SetWidth(272)
+    p.empty:SetWordWrap(true)
+    p.empty:SetText(("왼쪽 목록에서 [%s]를 눌러 아이템을 넣으세요.\n여러 개를 넣으면 한 번 굴려 당첨자가 모두 가져갑니다."):format(label))
+    p.go = button(p, "", 190, 30, "primary")
+    p.go:SetPoint("BOTTOMLEFT", 12, 12)
+    p.stop = button(p, "취소", 95, 30, "danger")
+    p.stop:SetPoint("LEFT", p.go, "RIGHT", 3, 0)
+    p.go:SetScript("OnClick", function()
+        if ns.roll and ns.roll.mode == mode then ns.roll:ForceEnd() else commitEdits() ns.StartRoll(mode) end
+    end)
+    p.stop:SetScript("OnClick", function() if ns.roll and ns.roll.mode == mode then ns.roll:Cancel() end end)
+    return p
+end
+
+local function buildDice(page)
+    local p = panel(page, "주사위 대상", 12, 300, 500)
+    UI.dicePool = p
+    p.list = list(p, 276, 420, 30, function(r)
+        itemRow(r, 132)
+        r.low = button(r, "로우", 42, 20)
+        r.low:SetPoint("RIGHT", -6, 0)
+        r.high = button(r, "하이", 42, 20)
+        r.high:SetPoint("RIGHT", r.low, "LEFT", -3, 0)
+        r.high:SetScript("OnClick", function() if r.data then ns.SetRollMode(r.data, "high") end end)
+        r.low:SetScript("OnClick", function() if r.data then ns.SetRollMode(r.data, "low") end end)
+    end, function(r, it)
+        fillItemRow(r, it)
+    end)
+    p.list:SetPoint("TOPLEFT", 12, -44)
+    p.empty = fs(p, 12, C.dim, "CENTER")
+    p.empty:SetPoint("TOPLEFT", 20, -150)
+    p.empty:SetWidth(260)
+    p.empty:SetWordWrap(true)
+    p.empty:SetText("주사위로 나눌 아이템이 없습니다.\n\n유찰된 아이템과, 경매 탭에서 [주사위] 또는 [뽀각]으로 넘긴 아이템이 여기에 나옵니다.")
+
+    UI.pileHigh = buildPile(page, "high", -48)
+    UI.pileLow = buildPile(page, "low", -302)
+
+    local q = panel(page, "진행 · 결과", 640, 308, 500)
+    UI.diceBoard = q
+    q.state = fs(q, 13, C.text)
+    q.state:SetPoint("TOPLEFT", 14, -48)
+    q.state:SetWidth(280)
+    q.state:SetWordWrap(true)
+    q.board = list(q, 284, 198, 22, function(r)
+        r.no = fs(r, 11, C.dim)
+        r.no:SetPoint("LEFT", 8, 0)
+        r.who = fs(r, 12)
+        r.who:SetPoint("LEFT", 36, 0)
+        r.mark = fs(r, 11, C.dim, "RIGHT")
+        r.mark:SetPoint("RIGHT", -52, 0)
+        r.n = fs(r, 12, C.text, "RIGHT")
+        r.n:SetPoint("RIGHT", -8, 0)
+    end, function(r, b, i)
+        r.no:SetText(tostring(i))
+        r.who:SetText(cname(b.name))
+        r.n:SetText(tostring(b.n))
+        r.mark:SetText(b.tied and "동수 탈락" or (b.win and "1등" or ""))
+        color(r.mark, b.tied and C.red or C.gold)
+        color(r.n, b.tied and C.dim or (b.win and C.gold or C.text))
+        r:SetSel(b.win and true or false, false)
+    end)
+    q.board:SetPoint("TOPLEFT", 12, -90)
+    q.doneTitle = fs(q, 11, C.dim)
+    q.doneTitle:SetPoint("TOPLEFT", 14, -300)
+    q.done = list(q, 284, 168, 28, function(r)
+        itemRow(r, 110)
+        r.who = fs(r, 11, C.text, "RIGHT")
+        r.who:SetPoint("RIGHT", -52, 0)
+        r.undo = button(r, "취소", 40, 20)
+        r.undo:SetPoint("RIGHT", -6, 0)
+        r.undo:SetScript("OnClick", function() if r.data then ns.ClearRoll(r.data) end end)
+    end, function(r, it)
+        fillItemRow(r, it)
+        r.who:SetText(("%s%s"):format(cname(it.winner), it.rollN and (" " .. it.rollN) or ""))
+        r.undo:SetShown(not it.delivered)
+    end)
+    q.done:SetPoint("TOPLEFT", 12, -318)
+end
+
+local function refreshDice()
+    local s = session()
+    local live = isLive(s)
+    local pool, hi, lo, done = {}, {}, {}, {}
+    if s then
+        for _, it in ipairs(ns.DicePool(s)) do
+            if it.rollMode == "high" then hi[#hi + 1] = it
+            elseif it.rollMode == "low" then lo[#lo + 1] = it
+            else pool[#pool + 1] = it end
+        end
+        for i = #s.items, 1, -1 do
+            local it = s.items[i]
+            if it.status == "dice" and it.winner then done[#done + 1] = it end
+        end
+    end
+    UI.dicePool.list:SetData(pool)
+    UI.dicePool.empty:SetShown(#pool == 0)
+    UI.dicePool.note:SetText(("%d건"):format(#pool))
+    local r = ns.roll
+    for mode, p in pairs({ high = UI.pileHigh, low = UI.pileLow }) do
+        local data = (mode == "high") and hi or lo
+        local mine = r and r.mode == mode
+        if mine then data = ns.rollItems or data end
+        p.list:SetData(data)
+        p.empty:SetShown(#data == 0)
+        p.note:SetText(("%d개"):format(#data))
+        p.go.label:SetText(mine and "즉시 마감" or (ns.Roll.MODE_NAME[mode] .. " 굴리기 시작"))
+        p.go:SetKind(mine and nil or "primary")
+        p.go:SetOn(mine or (live and not r and not ns.auction and #data > 0))
+        p.stop:SetShown(mine and true or false)
+    end
+    local q = UI.diceBoard
+    local board = {}
+    if r then
+        board = r:Board()
+    elseif ns.lastRoll and s and ns.lastRoll.session == s.id then
+        board = ns.lastRoll.board
+        local lr = ns.lastRoll
+        q.state:SetText(lr.result == "won" and (("%s 결과 · 당첨 %s"):format(ns.Roll.MODE_NAME[lr.mode], cname(lr.winner)))
+            or (lr.result == "none" and (ns.Roll.MODE_NAME[lr.mode] .. " 결과 · 당첨자 없음 (다시 굴리세요)") or "주사위가 취소되었습니다."))
+    else
+        q.state:SetText(live and "하이 또는 로우 칸에 아이템을 넣고 굴리기를 시작하세요." or "지난 레이드입니다. (보기 전용)")
+    end
+    q.board:SetData(board)
+    q.note:SetText(r and ("참여 %d명"):format(#board) or "")
+    q.doneTitle:SetText(("당첨 내역 · %d건"):format(#done))
+    q.done:SetData(done)
+end
+
+local function updateRollClock()
+    local r = ns.roll
+    if not r or not UI.diceBoard or (UI.page or "auction") ~= "dice" then return end
+    UI.diceBoard.state:SetText(("%s 진행 중 · 남은 시간 %d초\n공대원이 /주사위 100 을 굴리면 아래에 쌓입니다."):format(
+        ns.Roll.MODE_NAME[r.mode], math.ceil(r:Remaining(GetTime()))))
+end
+
 -- ---------------------------------------------------------------- 로그
 local LOG_FILTERS = {
     { "all", "전체" }, { "item", "선택 아이템" }, { "loot", "전리품" }, { "trade", "거래 · 분배" }, { "anomaly", "이상거래" },
     { "summary", "정산 요약" },
 }
 local LOG_KINDS = {
-    loot = { loot = true, boss = true, dice = true, remove = true },
+    loot = { loot = true, boss = true, dice = true, remove = true, roll = true },
     trade = { trade = true, pay = true, done = true, deliver = true, refund = true, resolve = true, payout = true, anomaly = true },
     anomaly = { anomaly = true, resolve = true, refund = true },
 }
@@ -1059,7 +1266,8 @@ local function summaryText(s)
                 ((it.paid or 0) > 0 and ("미수 " .. Ledger.FormatMoney(it.price * 10000 - it.paid)) or "수금 대기")
             deals[#deals + 1] = ("- %s: %s %d골 (%s)"):format(it.name, it.winner or "?", it.price, st)
         elseif it.status == "dice" then
-            dice[#dice + 1] = ("- %s%s"):format(it.name, it.winner and (": " .. it.winner) or "")
+            dice[#dice + 1] = ("- %s%s%s%s"):format(it.name, it.de and " (뽀각)" or "", it.winner and (": " .. it.winner) or ": 미정",
+                it.rollN and (" (주사위 " .. it.rollN .. ", " .. (ns.Roll.MODE_NAME[it.rollMode] or "") .. ")") or "")
         end
     end
     out[#out + 1] = ("[공대 경매 정산] %s · %s"):format(s.name or "레이드", date("%Y-%m-%d", s.started))
@@ -1162,6 +1370,7 @@ local function buildSettings(page)
         { "start", "시작가 (골드)" }, { "inc", "최소 인상폭 (골드)" },
         { "pre", "시작 전 카운트 (초, 0이면 바로 시작)" },
         { "wait", "최고가 후 대기 시간 (초)" }, { "count", "종료 카운트 (초)" }, { "nobid", "무입찰 유찰 시간 (초)" },
+        { "rollTime", "주사위 제한 시간 (초, 5 이상)" },
     }
     p.edits = {}
     for i, r in ipairs(rows) do
@@ -1169,27 +1378,29 @@ local function buildSettings(page)
         l:SetPoint("TOPLEFT", 16, -52 - (i - 1) * 28)
         l:SetText(r[2])
         local e = edit(p, 80, true, function(v)
-            if v and v >= 0 and (v > 0 or r[1] == "pre" or r[1] == "nobid") then ns.cfg[r[1]] = v end
+            if r[1] == "rollTime" then
+                if v and v >= 5 then ns.cfg.rollTime = v end
+            elseif v and v >= 0 and (v > 0 or r[1] == "pre" or r[1] == "nobid") then ns.cfg[r[1]] = v end
             ns.Refresh()
         end)
         e:SetPoint("TOPLEFT", 300, -48 - (i - 1) * 28)
         p.edits[r[1]] = e
     end
     local ls = fs(p, 12)
-    ls:SetPoint("TOPLEFT", 16, -52 - 6 * 28)
+    ls:SetPoint("TOPLEFT", 16, -52 - 7 * 28)
     ls:SetText("금액 단위")
     p.step = button(p, "", 140, 24)
-    p.step:SetPoint("TOPLEFT", 300, -48 - 6 * 28)
+    p.step:SetPoint("TOPLEFT", 300, -48 - 7 * 28)
     p.step:SetScript("OnClick", function()
         ns.cfg.step = (ns.Step() == 10) and 5 or 10
         ns.Refresh()
     end)
 
     local lq = fs(p, 12)
-    lq:SetPoint("TOPLEFT", 16, -52 - 7 * 28)
+    lq:SetPoint("TOPLEFT", 16, -52 - 8 * 28)
     lq:SetText("경매 대상 등급")
     p.quality = button(p, "", 140, 24)
-    p.quality:SetPoint("TOPLEFT", 300, -48 - 7 * 28)
+    p.quality:SetPoint("TOPLEFT", 300, -48 - 8 * 28)
     p.quality:SetScript("OnClick", function()
         ns.cfg.minQuality = (ns.cfg.minQuality >= 4) and 2 or (ns.cfg.minQuality + 1)
         ns.Refresh()
@@ -1207,7 +1418,7 @@ local function buildSettings(page)
     p.checks = {}
     for i, c in ipairs(checks) do
         local b = check(p, c[2], function() return ns.cfg[c[1]] end, function(v) ns.cfg[c[1]] = v end)
-        b:SetPoint("TOPLEFT", 16, -284 - (i - 1) * 24)
+        b:SetPoint("TOPLEFT", 16, -310 - (i - 1) * 23)
         p.checks[i] = b
     end
     local note = fs(p, 11, C.dim)
@@ -1268,6 +1479,7 @@ local function buildSettings(page)
         "/rga rules                경매 룰 고지",
         "/rga demo                 화면 확인용 더미 레이드 만들기",
         "/rga sim 이름 내용       혼자 시험: 그 사람이 채팅을 친 것으로 처리",
+        "/rga roll 이름 숫자      혼자 시험: 그 사람이 주사위를 굴린 것으로 처리",
     }, "\n"))
 end
 
@@ -1344,7 +1556,7 @@ local function build()
     close:SetScript("OnClick", function() f:Hide() end)
 
     f.tabs, f.pages = {}, {}
-    local names = { { "settings", "설정" }, { "log", "로그" }, { "auction", "경매" } }
+    local names = { { "settings", "설정" }, { "log", "로그" }, { "dice", "주사위" }, { "auction", "경매" } }
     for i, t in ipairs(names) do
         local b = button(f, t[2], 56, 22, "quiet")
         b:SetPoint("TOPRIGHT", -64 - (i - 1) * 60, -12)
@@ -1361,6 +1573,7 @@ local function build()
     buildLoot(f.pages.auction)
     buildAuction(f.pages.auction)
     buildSettle(f.pages.auction)
+    buildDice(f.pages.dice)
     buildLog(f.pages.log)
     buildSettings(f.pages.settings)
 
@@ -1370,6 +1583,7 @@ local function build()
             UI.Draw()
         end
         updateBar()
+        updateRollClock()
     end)
     f:SetScript("OnShow", function() UI.dirty = true end)
     f:SetScript("OnHide", commitEdits)
@@ -1405,6 +1619,8 @@ function UI.Draw()
         refreshLoot()
         refreshAuction()
         refreshSettle()
+    elseif page == "dice" then
+        refreshDice()
     elseif page == "log" then
         refreshLog()
     else

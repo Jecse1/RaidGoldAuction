@@ -230,7 +230,8 @@ end
 function L.ItemsToGive(session, who)
     local list = {}
     for _, it in ipairs(session.items) do
-        if it.winner == who and not it.delivered and (it.status == "sold" or it.status == "done" or it.status == "anomaly") then
+        if it.winner == who and not it.delivered and (it.status == "sold" or it.status == "done" or it.status == "anomaly"
+            or (it.status == "dice" and not it.de)) then
             list[#list + 1] = it
         end
     end
@@ -292,11 +293,19 @@ function L.ApplyTrade(session, tx)
     -- 1) 건넨 아이템: 낙찰 아이템 전달 여부
     for _, link in ipairs(rec.gaveItems) do
         local id = itemIdOf(link)
-        local mine, other, dice
+        local mine, other, dice, diceMine, diceOther, deItem
         for _, it in ipairs(session.items) do
             if id and it.itemID == id and not it.delivered then
                 if it.status == "dice" then
-                    dice = dice or it
+                    if it.de then
+                        if not it.deGiven then deItem = deItem or it end
+                    elseif it.winner == who then
+                        diceMine = diceMine or it
+                    elseif it.winner then
+                        diceOther = diceOther or it
+                    else
+                        dice = dice or it
+                    end
                 elseif it.winner == who and (it.status == "sold" or it.status == "done" or it.status == "anomaly") then
                     mine = mine or it
                 elseif it.winner and (it.status == "sold" or it.status == "done" or it.status == "anomaly") then
@@ -310,6 +319,16 @@ function L.ApplyTrade(session, tx)
             log(session, "deliver", mine.id, ("%s에게 아이템 전달"):format(who), t)
         elseif other then
             addAnomaly(session, t, who, "wrongitem", 0, ("%s: 낙찰자(%s)가 아닌 사람에게 아이템 전달"):format(who, other.winner), { other.id })
+        elseif diceMine then
+            diceMine.delivered = true
+            diceMine.tDelivered = t
+            log(session, "deliver", diceMine.id, ("주사위 당첨 아이템을 %s에게 전달"):format(who), t)
+        elseif deItem then
+            -- 뽀각할 아이템을 마법부여 담당에게 넘긴 것. 재료는 아이템이 달라 따로 추적하지 않는다.
+            deItem.deGiven = who
+            log(session, "deliver", deItem.id, ("뽀각할 아이템을 %s에게 전달"):format(who), t)
+        elseif diceOther and not dice then
+            addAnomaly(session, t, who, "wrongitem", 0, ("%s: 주사위 당첨자(%s)가 아닌 사람에게 아이템 전달"):format(who, diceOther.winner), { diceOther.id })
         elseif dice then
             dice.delivered = true
             dice.tDelivered = t

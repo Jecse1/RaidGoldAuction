@@ -3,7 +3,7 @@ ADDON = sys.argv[1]
 lua = lupa.LuaRuntime(unpack_returned_tuples=True)
 lua.execute(f'''
 ns = {{}}
-for _, f in ipairs({{"Parser","Auction","Ledger"}}) do
+for _, f in ipairs({{"Parser","Auction","Roll","Ledger"}}) do
   local chunk = assert(loadfile("{ADDON}/"..f..".lua"))
   chunk("RaidGoldAuction", ns)
 end
@@ -252,5 +252,85 @@ p2 = Lg.StartPayout(s2, roster, '공대장', 'each', 3, 1)
 check('개별 지급: 나눠 떨어지지 않으면 내림', p2.share == 333333 and p2.people['철수'].expected == 333333 and p2.people['공대장'] is None)
 Lg.ApplyTrade(s2, lua.table(who='철수', t=2, gaveMoney=333333))
 check('개별 지급 완료 체크', p2.people['철수'].done and not Lg.PayoutDone(s2))
+
+# ---- Roll (주사위)
+lua.execute("""
+R = ns.Roll
+function mkroll(o)
+  said, logs, ended = {}, {}, nil
+  o.say = function(t,k) said[#said+1] = t return true end
+  o.log = function(k,t) logs[#logs+1] = k..":"..t end
+  o.onEnd = function(r, w, ties) ended = {r=r, w=w, ties=ties} end
+  return R.New(o)
+end
+function judge(mode, ...)
+  local rolls, a = {}, {...}
+  for i = 1, #a, 2 do rolls[#rolls+1] = {name=a[i], n=a[i+1]} end
+  local w, ties = R.Judge(rolls, mode)
+  return w and w.name or nil, #ties
+end
+""")
+RP = lua.eval('function(t, f) local p, o = R.MakePattern(f) return R.Parse(t, p, o) end')
+KO = '%s님이 주사위를 굴려 %d|1이;가; 나왔습니다. (%d-%d)'
+check('주사위 문구: 화면에서 본 형식', RP('Jecse Jecse님이 주사위를 굴려 26이 나왔습니다. (1-100)', KO) == ('Jecse Jecse', 26, 1, 100))
+check('주사위 문구: 조사 가', RP('어 휴님이 주사위를 굴려 2가 나왔습니다. (1-100)', KO) == ('어 휴', 2, 1, 100))
+check('주사위 문구: 문구 틀 없이도 인식', RP('철수님이 주사위를 굴려 100이 나왔습니다. (1-100)', None) == ('철수', 100, 1, 100))
+check('주사위 문구: 영문 틀', RP('Bob rolls 55 (1-100)', '%s rolls %d (%d-%d)') == ('Bob', 55, 1, 100))
+check('주사위 문구: 순서 지정 틀', RP('55 von Bob (1-100)', '%2$d von %1$s (%3$d-%4$d)') == ('Bob', 55, 1, 100))
+check('주사위 문구: 다른 시스템 문구 무시', RP('철수님이 아이템을 획득했습니다: [검].', KO) is None and RP('주사위 100', KO) is None)
+J = lua.eval('judge')
+check('하이: 최고값 당첨', J('high', 'a', 10, 'b', 98, 'c', 50) == ('b', 0))
+check('로우: 최저값 당첨', J('low', 'a', 10, 'b', 98, 'c', 50) == ('a', 0))
+check('로우: 1 동수 둘 다 탈락, 다음 최저 당첨', J('low', 'a', 1, 'b', 1, 'c', 7, 'd', 40) == ('c', 1))
+check('하이: 최고 동수 탈락, 다음 최고 당첨', J('high', 'a', 100, 'b', 100, 'c', 99, 'd', 3) == ('c', 1))
+check('동수는 순위와 무관하게 전부 탈락', J('high', 'a', 98, 'b', 50, 'c', 50, 'd', 20, 'e', 20) == ('a', 2))
+check('전원 동수면 당첨자 없음', J('high', 'a', 5, 'b', 5) == (None, 1))
+check('참여 없음', J('low') == (None, 0))
+check('한 명만 굴려도 당첨', J('low', 'a', 77) == ('a', 0))
+
+r = lua.eval('mkroll({mode="low", links={"[검]","[방패]"}, time=15, isMember=function(n) return n ~= "외부인" end})')
+r.Tick(r, 0)
+check('주사위 시작 공지', '[주사위 로우]' in said()[0] and '가장 낮은' in said()[0] and '2개를 모두' in said()[0] and '15초' in said()[0] and said()[1] == '[검] [방패]')
+check('주사위 접수', r.OnRoll(r, '철수', 40, 1, 100, 1) is True and r.OnRoll(r, '영희', 7, 1, 100, 2) is True)
+check('두 번째 굴림 무효 (처음 값 유지)', r.OnRoll(r, '영희', 1, 1, 100, 3) is False and r.seen['영희'] == 7)
+check('1-100 아닌 주사위 무효', r.OnRoll(r, '민수', 1, 1, 10, 3) is False and r.OnRoll(r, '민수', 3, 1, 1000, 3) is False)
+check('공대원 아닌 사람 무시', r.OnRoll(r, '외부인', 1, 1, 100, 3) is False)
+check('무효 후 정상 굴림은 인정', r.OnRoll(r, '민수', 7, 1, 100, 4) is True)
+lua.eval('function(r) for i = 1, 99 do r:Tick(i / 10) end end')(r)
+check('마감 전에는 진행 중', r.phase == 'open' and G.ended is None)
+lua.eval('function(r) for i = 100, 151 do r:Tick(i / 10) end end')(r)
+check('마감 5초 전 예고', any('마감 5초 전' in t for t in said()))
+check('마감 후 판정: 7 동수 탈락, 40 당첨', G.ended.r == 'won' and G.ended.w.name == '철수' and '당첨: 철수 (40)' in said()[-1] and '동수 탈락: 7(영희, 민수)' in said()[-1] and '아이템 2개' in said()[-1])
+check('마감 후 굴림 무시', r.OnRoll(r, '길동', 1, 1, 100, 20) is False)
+b = lua.eval('function(r) local b = r:Board() return b[1].name, b[1].tied, b[3].name, b[3].win end')(r)
+check('순위판: 동수 표시와 1등 표시', b[1] is True and b[2] == '철수' and b[3] is True)
+
+r = lua.eval('mkroll({mode="high", links={"[검]"}, time=15})')
+r.Tick(r, 0); lua.eval('function(r) for i = 1, 151 do r:Tick(i / 10) end end')(r)
+check('참여 없음: 당첨자 없음 공지', G.ended.r == 'none' and '당첨자 없음 (참여 없음)' in said()[-1])
+r = lua.eval('mkroll({mode="high", links={"[검]"}, time=15})')
+r.Tick(r, 0); r.OnRoll(r, 'a', 9, 1, 100, 1); r.OnRoll(r, 'b', 9, 1, 100, 1); r.ForceEnd(r)
+check('즉시 마감 + 전원 동수', G.ended.r == 'none' and '전원 동수 탈락' in said()[-1])
+r = lua.eval('mkroll({mode="high", links={"[검]"}, time=15})')
+r.Tick(r, 0); r.OnRoll(r, 'a', 9, 1, 100, 1); r.Cancel(r)
+check('취소', G.ended.r == 'cancel' and r.phase == 'done')
+long = lua.eval('function() local t = {} for i = 1, 6 do t[i] = string.rep("x", 90) end local l = R.LinkLines(t, "") local m = 0 for _, v in ipairs(l) do m = math.max(m, #v) end return #l, m end')()
+check('링크 줄 나눔: 한 줄 255자 이하', long[0] == 3 and long[1] <= 240)
+
+# ---- 주사위 아이템 거래 인식
+s3 = lua.eval('sess()')
+lua.eval('item')(s3, lua.table(itemID=11, status='dice', winner='철수', rollN=40))
+lua.eval('item')(s3, lua.table(itemID=12, status='dice', de=True))
+lua.eval('item')(s3, lua.table(itemID=13, status='dice'))
+check('건넬 아이템에 주사위 당첨 포함', len(list(Lg.ItemsToGive(s3, '철수').values())) == 1)
+Lg.ApplyTrade(s3, lua.table(who='영희', t=1, gaveItems=lua.table('|Hitem:11|h[a]|h')))
+check('당첨자 아닌 사람에게 전달: 이상거래', Lg.OpenAnomalies(s3) == 1 and not s3['items'][1].delivered)
+Lg.ApplyTrade(s3, lua.table(who='철수', t=2, gaveItems=lua.table('|Hitem:11|h[a]|h')))
+check('당첨자에게 전달', s3['items'][1].delivered is True)
+Lg.ApplyTrade(s3, lua.table(who='민수', t=3, gaveItems=lua.table('|Hitem:12|h[b]|h')))
+check('뽀각 아이템을 담당에게 넘김: 당첨 처리 안 함', s3['items'][2].deGiven == '민수' and s3['items'][2].winner is None and not s3['items'][2].delivered)
+Lg.ApplyTrade(s3, lua.table(who='민수', t=4, gaveItems=lua.table('|Hitem:13|h[c]|h')))
+check('애드온 밖에서 굴린 주사위: 받은 사람을 당첨자로', s3['items'][3].delivered is True and s3['items'][3].winner == '민수')
+
 print(f'\n{fails} failed')
 sys.exit(1 if fails else 0)
