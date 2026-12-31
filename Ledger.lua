@@ -72,6 +72,22 @@ function L.Pending(session)
     return sum
 end
 
+-- 진행자 본인이 낙찰한 아이템: 자기 자신과는 거래할 수 없으므로 수금·전달을 끝난 것으로 처리한다.
+-- 낙찰 직후와 애드온을 불러올 때 호출한다. 처리한 건수를 돌려준다.
+function L.SettleSelf(session, me, t)
+    local n = 0
+    if not session or not me then return n end
+    for _, it in ipairs(session.items) do
+        if it.status == "sold" and it.winner == me and it.price and remaining(it) > 0 then
+            it.paid = it.price * COPPER
+            it.status, it.tDone, it.delivered = "done", t, true
+            log(session, "done", it.id, ("진행자 본인 낙찰: %d골 수금 처리 (거래 없이 완료)"):format(it.price), t)
+            n = n + 1
+        end
+    end
+    return n
+end
+
 function L.OpenAnomalies(session)
     local n = 0
     for _, a in ipairs(session.anomalies) do

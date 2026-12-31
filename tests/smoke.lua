@@ -301,6 +301,32 @@ do
     it.price = nil
 end
 
+-- 진행자 본인이 낙찰: 자기 자신과는 거래할 수 없으므로 낙찰과 동시에 수금·전달 완료로 처리한다.
+do
+    local pendingBefore, totalBefore = ns.Ledger.Pending(s), ns.Ledger.Total(s)
+    local it = ns.AddItem(s, epic, ns.Me(), 1, nil, true)
+    ns.StartAuction(it, 50, 10) advance(5.3)
+    FIRE("CHAT_MSG_RAID", "90", ns.Me() .. "-서버") advance(11)
+    ok("진행자 본인 낙찰: 바로 거래완료", it.winner == ns.Me() and it.status == "done" and it.paid == 900000 and it.delivered == true)
+    ok("진행자 본인 낙찰: 미수금에 잡히지 않음", ns.Ledger.Pending(s) == pendingBefore)
+    ok("진행자 본인 낙찰: 정산 금액에 90골 반영", ns.Ledger.Total(s) == totalBefore + 900000)
+    -- 이전 판에서 수금 대기로 남은 본인 낙찰도 소급 처리
+    local old = ns.AddItem(s, epic, ns.Me(), 1, nil, true)
+    old.status, old.winner, old.price, old.paid = "sold", ns.Me(), 120, 0
+    ok("소급: 처리 건수 1", ns.Ledger.SettleSelf(s, ns.Me(), time()) == 1)
+    ok("소급: 거래완료", old.status == "done" and old.paid == 1200000 and ns.Ledger.Pending(s) == pendingBefore)
+    -- 다른 사람 낙찰은 건드리지 않는다
+    local other = ns.AddItem(s, epic, ns.Me(), 1, nil, true)
+    other.status, other.winner, other.price, other.paid = "sold", "민수", 60, 0
+    ok("다른 사람 낙찰은 그대로 수금 대기", ns.Ledger.SettleSelf(s, ns.Me(), time()) == 0 and other.status == "sold")
+    other.status, other.winner, other.price = "unsold", nil, nil
+    -- 뒤따르는 정산 시험의 합계에 영향을 주지 않도록 이 구간에서 만든 아이템을 목록에서 뺀다.
+    for i = #s.items, 1, -1 do
+        local x = s.items[i]
+        if x == it or x == old or x == other then table.remove(s.items, i) end
+    end
+end
+
 -- 아이템 삭제
 do
     local it = ns.AddItem(s, epic, "공대장", 1, nil, true)

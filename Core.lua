@@ -443,6 +443,7 @@ function ns.StartAuction(item, start, inc, resume)
             end
             ns.auction, ns.auctionItem, ns.auctionGroup = nil, nil, nil
             if ns.ticker then ns.ticker:Cancel() ns.ticker = nil end
+            Ledger.SettleSelf(session, ns.Me(), time())
             ns.Refresh()
             if result == "sold" and cfg.autoNext then
                 C_Timer.After(3, function()
@@ -1041,7 +1042,14 @@ ns.On("ADDON_LOADED", function(name)
     if ns.UI and ns.UI.Init then ns.UI.Init() end
 end)
 
-ns.On("PLAYER_ENTERING_WORLD", function() C_Timer.After(1, ns.CheckInstance) end)
+ns.On("PLAYER_ENTERING_WORLD", function()
+    C_Timer.After(1, ns.CheckInstance)
+    -- 이전 판에서 수금 대기로 남은 진행자 본인 낙찰을 한 번 정리한다.
+    C_Timer.After(2, function()
+        local live = ns.Live and ns.Live()
+        if live and Ledger.SettleSelf(live, ns.Me(), time()) > 0 then ns.Refresh() end
+    end)
+end)
 ns.On("ZONE_CHANGED_NEW_AREA", function() C_Timer.After(1, ns.CheckInstance) end)
 ns.On("UPDATE_INSTANCE_INFO", function() ns.CheckLockout() end)
 ns.On("PLAYER_TARGET_CHANGED", function() ns.SniffGUID("target") end)
