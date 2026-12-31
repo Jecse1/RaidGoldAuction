@@ -1754,7 +1754,7 @@ local function build()
 
     local title = fs(f, 15, C.gold)
     title:SetPoint("TOPLEFT", 16, -15)
-    title:SetText("공대 경매")
+    title:SetText("Raid Gold Auction")
 
     f.prev = button(f, "<", 22, 22, "quiet")
     f.prev:SetPoint("TOPLEFT", 104, -12)
@@ -1918,7 +1918,7 @@ local function buildMinimap()
     b:SetScript("OnClick", UI.Toggle)
     b:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:AddLine("공대 경매")
+        GameTooltip:AddLine("Raid Gold Auction")
         GameTooltip:AddLine("클릭: 창 열기 / 닫기", 0.8, 0.8, 0.8)
         GameTooltip:AddLine("끌기: 버튼 위치 이동", 0.8, 0.8, 0.8)
         GameTooltip:Show()
@@ -2000,7 +2000,7 @@ function UI.UpdateTrade()
     end
     if cur.fillNote and #rows < 5 then row("", cur.fillNote, C.dim) end
 
-    helper.title:SetText("공대 경매")
+    helper.title:SetText("Raid Gold Auction")
     helper.who:SetText(cname(cur.who))
     for i = 1, 5 do
         local line, r = helper.lines[i], rows[i]

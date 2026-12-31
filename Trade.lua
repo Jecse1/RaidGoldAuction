@@ -48,7 +48,7 @@ local function snapshot()
             ns.tradeWarning = ("%s: 받을 금액 %s, 올라온 금액 %s (%s 초과) - 수락하면 이상거래로 기록됩니다."):format(
                 cur.who, Ledger.FormatMoney(owed), Ledger.FormatMoney(cur.gotMoney), Ledger.FormatMoney(excess))
             ns.Print("|cffff5555경고|r " .. ns.tradeWarning)
-            if UIErrorsFrame then UIErrorsFrame:AddMessage("[공대 경매] 초과 금액입니다. 수락하지 마세요.", 1, 0.3, 0.3) end
+            if UIErrorsFrame then UIErrorsFrame:AddMessage("[Raid Gold Auction] 초과 금액입니다. 수락하지 마세요.", 1, 0.3, 0.3) end
             if PlaySound then pcall(PlaySound, 8959) end
         elseif excess == 0 and cur.warned then
             cur.warned = nil

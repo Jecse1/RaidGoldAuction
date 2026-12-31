@@ -31,7 +31,7 @@ end
 ns.isSecret = isSecret
 
 function ns.Print(msg)
-    DEFAULT_CHAT_FRAME:AddMessage("|cffffd24a[공대 경매]|r " .. tostring(msg))
+    DEFAULT_CHAT_FRAME:AddMessage("|cffffd24a[Raid Gold Auction]|r " .. tostring(msg))
 end
 
 function ns.Short(name)
